@@ -537,7 +537,49 @@ async function main() {
     assert.equal(stayedOnList, true, "T7: subsequent focus must not re-open consumed notification chat");
     results.push({ name: "T7 notification Cache-intent wakeup + single-shot consume", intentCleared, stayedOnList, ...t7 });
 
-    console.log("ALL 7 REAL CHROMIUM NAVIGATION TESTS PASSED:");
+    // ------------------------------------------------------------------
+    // TEST 8: Notification open-mode setting ("list") syncs to SW cache & lands on list
+    // ------------------------------------------------------------------
+    await page.eval(`document.getElementById("open-settings-btn").click()`);
+    await page.waitFor(`() => document.getElementById("nav-vp").classList.contains("show-settings")`);
+    await page.eval(`document.querySelector('#set-notif-open-seg [data-notif-open="list"]').click()`);
+    await sleep(120);
+    const swPrefSynced = await page.eval(`(async () => {
+      const cache = await caches.open("onepush-nav-intent-v1");
+      const res = await cache.match("/__onepush_sw_prefs__");
+      if (!res) return null;
+      return await res.json();
+    })()`);
+    assert.equal(swPrefSynced?.notifOpen, "list", `T8: expected SW pref notifOpen=list, got ${JSON.stringify(swPrefSynced)}`);
+    await page.eval(`document.getElementById("set-back-btn").click()`);
+    await sleep(450);
+    // Enter Beta chat, then trigger a list-mode notification intent -> must return to list
+    await page.eval(`document.querySelector('.tg-chat-row[data-open-chat="Beta"]').click()`);
+    await page.waitFor(`() => document.getElementById("nav-vp").classList.contains("show-chat") && document.getElementById("chat-title").textContent === "Beta"`);
+    await sleep(200);
+    await page.eval(`(async () => {
+      const cache = await caches.open("onepush-nav-intent-v1");
+      await cache.put("/__onepush_pending_nav__", new Response(JSON.stringify({
+        clickId: "test-click-list-1",
+        mode: "list",
+        channel: "",
+        id: "",
+        ts: Date.now()
+      }), { headers: { "Content-Type": "application/json" } }));
+    })()`);
+    await page.eval(`window.dispatchEvent(new Event("focus"))`);
+    await page.waitFor(`() => !document.getElementById("nav-vp").classList.contains("show-chat") && window.location.pathname === "/" && !window.location.search`);
+    // Cold-start notification URL with msg+channel while pref=list must also stay on list
+    const listNotifPage = await openTab(cdp, `${baseUrl}/?msg=m1&channel=Alpha`);
+    await listNotifPage.waitFor(`() => document.getElementById("tg-list-scroll").querySelectorAll(".tg-chat-row").length >= 2`);
+    await sleep(150);
+    const listColdOnList = await listNotifPage.eval(`!document.getElementById("nav-vp").classList.contains("show-chat")`);
+    assert.equal(listColdOnList, true, "T8: cold-start notification URL (?msg&channel) with notifOpen=list must stay on list");
+    await cdp.send("Target.closeTarget", { targetId: listNotifPage.targetId });
+    await page.send("Page.bringToFront");
+    results.push({ name: "T8 notification open-mode=list pref sync & list landing", swPrefSynced, listColdOnList, ...(await readProbeSnapshot(page)) });
+
+    console.log("ALL 8 REAL CHROMIUM NAVIGATION TESTS PASSED:");
     for (const r of results) {
       console.log(`- [PASS] ${r.name}:`, JSON.stringify({
         url: r.url,

@@ -75,9 +75,23 @@ self.addEventListener("push", (event) => {
 
 const NAV_INTENT_CACHE = "onepush-nav-intent-v1";
 const NAV_INTENT_KEY = "/__onepush_pending_nav__";
+const SW_PREFS_KEY = "/__onepush_sw_prefs__";
+
+async function readNotifOpenMode() {
+  if (typeof caches === "undefined") return "chat";
+  try {
+    const cache = await caches.open(NAV_INTENT_CACHE);
+    const res = await cache.match(SW_PREFS_KEY);
+    if (!res) return "chat";
+    const prefs = await res.json().catch(() => null);
+    return prefs && prefs.notifOpen === "list" ? "list" : "chat";
+  } catch {
+    return "chat";
+  }
+}
 
 async function writePendingNavIntent(intent) {
-  if (!intent || !intent.channel || typeof caches === "undefined") return;
+  if (!intent || (!intent.channel && intent.mode !== "list") || typeof caches === "undefined") return;
   try {
     const cache = await caches.open(NAV_INTENT_CACHE);
     await cache.put(
@@ -104,20 +118,26 @@ self.addEventListener("notificationclick", (event) => {
         return;
       }
 
-      const channel = (payload.group || "").trim();
+      const openMode = await readNotifOpenMode();
+      const channel = openMode === "chat" ? (payload.group || "").trim() : "";
       const msgId = (payload.id || "").trim();
       const clickId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
-      const params = new URLSearchParams();
-      if (msgId) params.set("msg", msgId);
-      if (channel) params.set("channel", channel);
-      const qs = params.toString();
-      const appTarget = qs ? `/?${qs}` : targetUrl;
+      let appTarget = targetUrl;
+      if (openMode === "chat") {
+        const params = new URLSearchParams();
+        if (msgId) params.set("msg", msgId);
+        if (channel) params.set("channel", channel);
+        const qs = params.toString();
+        appTarget = qs ? `/?${qs}` : targetUrl;
+      } else {
+        appTarget = "/";
+      }
 
       // Persist click intent before focusing/opening so iOS PWA wakeups recover
       // even when postMessage is dropped during WebView thaw or openWindow strips query params.
-      if (channel) {
-        await writePendingNavIntent({ clickId, channel, id: msgId, ts: Date.now() });
+      if (openMode === "list" || channel) {
+        await writePendingNavIntent({ clickId, mode: openMode, channel, id: msgId, ts: Date.now() });
       }
 
       const clientsList = await self.clients.matchAll({
@@ -138,6 +158,7 @@ self.addEventListener("notificationclick", (event) => {
             client.postMessage({
               type: "focus_message",
               clickId,
+              mode: openMode,
               id: msgId,
               channel
             });

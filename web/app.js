@@ -27,6 +27,7 @@
     theme: "dark",      // system | dark | light
     paletteId: "azure",
     clampLong: false,
+    notifOpen: "chat",  // chat | list
     appIcon: "fatpup",  // fatpup | whitepup
     folder: "all"
   };
@@ -40,6 +41,7 @@
         theme: ["system", "dark", "light"].includes(raw.theme) ? raw.theme : DEFAULT_PREFS.theme,
         paletteId: PALETTES.some((p) => p.id === raw.paletteId) ? raw.paletteId : DEFAULT_PREFS.paletteId,
         clampLong: !!raw.clampLong,
+        notifOpen: raw.notifOpen === "list" ? "list" : "chat",
         appIcon: ["fatpup", "whitepup"].includes(raw.appIcon) ? raw.appIcon : DEFAULT_PREFS.appIcon,
         folder: typeof raw.folder === "string" && raw.folder.trim() ? raw.folder.trim() : "all"
       };
@@ -86,7 +88,8 @@
   const cached = loadCache();
   const initialPrefs = loadPrefs();
   const initialView = urlParams.get("view") || "";
-  const initialChannel = urlParams.get("channel") || "";
+  const rawInitialChannel = urlParams.get("channel") || "";
+  const initialChannel = (urlParams.has("msg") && initialPrefs.notifOpen === "list") ? "" : rawInitialChannel;
   const initialRoute = initialChannel
     ? "chat"
     : (["settings", "tokens", "creds", "folders"].includes(initialView) ? initialView : "list");
@@ -159,6 +162,7 @@
 
   function savePrefs() {
     try { localStorage.setItem(PREFS_KEY, JSON.stringify(state.prefs)); } catch {}
+    syncSwPrefs();
   }
 
   function saveCache() {
@@ -2284,6 +2288,7 @@
     const isDark = resolvedTheme() === "dark";
     document.querySelectorAll("#set-theme-seg button").forEach((b) => b.classList.toggle("active", b.dataset.theme === state.prefs.theme));
     document.querySelectorAll("#set-clamp-seg button").forEach((b) => b.classList.toggle("active", (b.dataset.clamp === "clamp") === state.prefs.clampLong));
+    document.querySelectorAll("#set-notif-open-seg button").forEach((b) => b.classList.toggle("active", b.dataset.notifOpen === state.prefs.notifOpen));
     document.querySelectorAll("#set-icon-picker [data-app-icon]").forEach((b) => b.classList.toggle("active", b.dataset.appIcon === state.prefs.appIcon));
 
     const sw = $("set-pal-swatches");
@@ -2344,6 +2349,13 @@
     savePrefs();
     syncSettingsUI();
     if (state.activeChatId) renderChatRoom(buildChannels(), false);
+  };
+  $("set-notif-open-seg").onclick = (e) => {
+    const b = e.target.closest("[data-notif-open]");
+    if (!b) return;
+    state.prefs.notifOpen = b.dataset.notifOpen === "list" ? "list" : "chat";
+    savePrefs();
+    syncSettingsUI();
   };
   $("set-pal-swatches").onclick = (e) => {
     const b = e.target.closest("[data-pal]");
@@ -3288,9 +3300,23 @@
 
   const NAV_INTENT_CACHE = "onepush-nav-intent-v1";
   const NAV_INTENT_KEY = "/__onepush_pending_nav__";
+  const SW_PREFS_KEY = "/__onepush_sw_prefs__";
   const NAV_INTENT_TTL_MS = 30000;
   const handledNavClickIds = new Set();
   let consumingNavIntent = false;
+
+  async function syncSwPrefs() {
+    if (typeof caches === "undefined") return;
+    try {
+      const cache = await caches.open(NAV_INTENT_CACHE);
+      await cache.put(
+        SW_PREFS_KEY,
+        new Response(JSON.stringify({ notifOpen: state.prefs.notifOpen === "list" ? "list" : "chat" }), {
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" }
+        })
+      );
+    } catch {}
+  }
 
   async function clearPendingNavIntent() {
     if (typeof caches === "undefined") return;
@@ -3300,9 +3326,26 @@
     } catch {}
   }
 
-  async function openNotificationTarget({ channel, clickId, instant = false } = {}) {
+  function returnToListFromNotif({ instant = true } = {}) {
+    if ($("lightbox")?.classList.contains("open")) closeLightbox();
+    closeChMenu();
+    if (state.route === "chat") {
+      closeChat({ instant });
+      return;
+    }
+    if (state.route !== "list") {
+      state.route = "list";
+      state.activeChatId = null;
+      state.lastChatSig = "";
+      syncNavClasses({ instant });
+      commitNavBack(makeNavEntry("list"));
+    }
+  }
+
+  async function openNotificationTarget({ mode, channel, clickId, instant = false } = {}) {
+    const effectiveMode = (mode === "list" || state.prefs.notifOpen === "list") ? "list" : "chat";
     const targetCh = String(channel || "").trim();
-    if (!targetCh) return false;
+    if (effectiveMode === "chat" && !targetCh) return false;
     if (clickId) {
       if (handledNavClickIds.has(clickId)) return false;
       handledNavClickIds.add(clickId);
@@ -3312,6 +3355,12 @@
       }
     }
     clearPendingNavIntent();
+
+    if (effectiveMode === "list") {
+      returnToListFromNotif({ instant: true });
+      await fetchMessages(true, { force: true });
+      return true;
+    }
 
     if ($("lightbox")?.classList.contains("open")) closeLightbox();
     closeChMenu();
@@ -3357,11 +3406,12 @@
       if (!res) return false;
       await cache.delete(NAV_INTENT_KEY);
       const intent = await res.json().catch(() => null);
-      if (!intent || !intent.channel) return false;
+      if (!intent || (!intent.channel && intent.mode !== "list")) return false;
       const age = Date.now() - Number(intent.ts || 0);
       if (!Number.isFinite(age) || age < -5000 || age > NAV_INTENT_TTL_MS) return false;
       return await openNotificationTarget({
-        channel: intent.channel,
+        mode: intent.mode || "",
+        channel: intent.channel || "",
         clickId: intent.clickId || "",
         instant
       });
@@ -3382,9 +3432,11 @@
         await fetchMessages(true, { force: true });
       } else if (msg.type === "focus_message") {
         if (!state.authReady || $("auth-gate")?.classList.contains("open")) return;
+        const targetMode = msg.mode || "";
         const targetCh = msg.channel || "";
-        if (targetCh) {
+        if (targetMode === "list" || targetCh) {
           await openNotificationTarget({
+            mode: targetMode,
             channel: targetCh,
             clickId: msg.clickId || "",
             instant: document.hidden
@@ -3520,6 +3572,7 @@
 
   // Boot
   initNavHistory();
+  syncSwPrefs();
   render({ instant: true });
   api("/api/config", { skipAuthRedirect: true }).then(async (cfg) => {
     state.authReady = true;
