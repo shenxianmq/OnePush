@@ -73,6 +73,24 @@ self.addEventListener("push", (event) => {
   );
 });
 
+const NAV_INTENT_CACHE = "onepush-nav-intent-v1";
+const NAV_INTENT_KEY = "/__onepush_pending_nav__";
+
+async function writePendingNavIntent(intent) {
+  if (!intent || !intent.channel || typeof caches === "undefined") return;
+  try {
+    const cache = await caches.open(NAV_INTENT_CACHE);
+    await cache.put(
+      NAV_INTENT_KEY,
+      new Response(JSON.stringify(intent), {
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" }
+      })
+    );
+  } catch {
+    // Ignore Cache Storage errors in restricted contexts.
+  }
+}
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const payload = (event.notification && event.notification.data) || {};
@@ -86,26 +104,47 @@ self.addEventListener("notificationclick", (event) => {
         return;
       }
 
+      const channel = (payload.group || "").trim();
+      const msgId = (payload.id || "").trim();
+      const clickId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
       const params = new URLSearchParams();
-      if (payload.id) params.set("msg", payload.id);
-      if (payload.group) params.set("channel", payload.group);
+      if (msgId) params.set("msg", msgId);
+      if (channel) params.set("channel", channel);
       const qs = params.toString();
       const appTarget = qs ? `/?${qs}` : targetUrl;
+
+      // Persist click intent before focusing/opening so iOS PWA wakeups recover
+      // even when postMessage is dropped during WebView thaw or openWindow strips query params.
+      if (channel) {
+        await writePendingNavIntent({ clickId, channel, id: msgId, ts: Date.now() });
+      }
 
       const clientsList = await self.clients.matchAll({
         type: "window",
         includeUncontrolled: true
       });
 
-      for (const client of clientsList) {
+      const orderedClients = [...clientsList].sort((a, b) => {
+        const aScore = (a.focused ? 2 : 0) + (a.visibilityState === "visible" ? 1 : 0);
+        const bScore = (b.focused ? 2 : 0) + (b.visibilityState === "visible" ? 1 : 0);
+        return bScore - aScore;
+      });
+
+      for (const client of orderedClients) {
         if ("focus" in client) {
-          await client.focus();
-          client.postMessage({
-            type: "focus_message",
-            id: payload.id || "",
-            channel: payload.group || ""
-          });
-          return;
+          try {
+            await client.focus();
+            client.postMessage({
+              type: "focus_message",
+              clickId,
+              id: msgId,
+              channel
+            });
+            return;
+          } catch {
+            // Try next client or fall back to openWindow.
+          }
         }
       }
       await self.clients.openWindow(appTarget);

@@ -3286,6 +3286,92 @@
     return output;
   }
 
+  const NAV_INTENT_CACHE = "onepush-nav-intent-v1";
+  const NAV_INTENT_KEY = "/__onepush_pending_nav__";
+  const NAV_INTENT_TTL_MS = 30000;
+  const handledNavClickIds = new Set();
+  let consumingNavIntent = false;
+
+  async function clearPendingNavIntent() {
+    if (typeof caches === "undefined") return;
+    try {
+      const cache = await caches.open(NAV_INTENT_CACHE);
+      await cache.delete(NAV_INTENT_KEY);
+    } catch {}
+  }
+
+  async function openNotificationTarget({ channel, clickId, instant = false } = {}) {
+    const targetCh = String(channel || "").trim();
+    if (!targetCh) return false;
+    if (clickId) {
+      if (handledNavClickIds.has(clickId)) return false;
+      handledNavClickIds.add(clickId);
+      if (handledNavClickIds.size > 32) {
+        const oldest = handledNavClickIds.values().next().value;
+        handledNavClickIds.delete(oldest);
+      }
+    }
+    clearPendingNavIntent();
+
+    if ($("lightbox")?.classList.contains("open")) closeLightbox();
+    closeChMenu();
+
+    const alreadyInTarget = state.route === "chat" && state.activeChatId === targetCh;
+    const hasLocalChannel = buildChannels().some((c) => c.id === targetCh);
+    const useInstant = instant || state.route !== "list";
+
+    if (alreadyInTarget) {
+      await fetchMessages(true, { force: true });
+      if (state.route === "chat" && state.activeChatId === targetCh) {
+        renderChatRoom(buildChannels(), true);
+        markChannelRead(targetCh, { deferListRender: true });
+      }
+      return true;
+    }
+
+    if (hasLocalChannel) {
+      openChat(targetCh, { instant: useInstant });
+      await fetchMessages(true, { force: true });
+      if (state.route === "chat" && state.activeChatId === targetCh) {
+        const cur = buildChannels().find((c) => c.id === targetCh);
+        if (cur && cur.unread > 0) markChannelRead(targetCh, { deferListRender: true });
+      }
+      return true;
+    }
+
+    await fetchMessages(true, { force: true });
+    if (buildChannels().some((c) => c.id === targetCh)) {
+      openChat(targetCh, { instant: useInstant });
+      return true;
+    }
+    return false;
+  }
+
+  async function consumePendingNavIntent({ instant = true } = {}) {
+    if (consumingNavIntent || typeof caches === "undefined") return false;
+    if (!state.authReady || $("auth-gate")?.classList.contains("open")) return false;
+    consumingNavIntent = true;
+    try {
+      const cache = await caches.open(NAV_INTENT_CACHE);
+      const res = await cache.match(NAV_INTENT_KEY);
+      if (!res) return false;
+      await cache.delete(NAV_INTENT_KEY);
+      const intent = await res.json().catch(() => null);
+      if (!intent || !intent.channel) return false;
+      const age = Date.now() - Number(intent.ts || 0);
+      if (!Number.isFinite(age) || age < -5000 || age > NAV_INTENT_TTL_MS) return false;
+      return await openNotificationTarget({
+        channel: intent.channel,
+        clickId: intent.clickId || "",
+        instant
+      });
+    } catch {
+      return false;
+    } finally {
+      consumingNavIntent = false;
+    }
+  }
+
   let swMsgBound = false;
   function bindSwMessages() {
     if (swMsgBound || !("serviceWorker" in navigator)) return;
@@ -3295,9 +3381,17 @@
       if (msg.type === "push_received") {
         await fetchMessages(true, { force: true });
       } else if (msg.type === "focus_message") {
+        if (!state.authReady || $("auth-gate")?.classList.contains("open")) return;
         const targetCh = msg.channel || "";
-        await fetchMessages(true, { force: true });
-        if (targetCh) openChat(targetCh);
+        if (targetCh) {
+          await openNotificationTarget({
+            channel: targetCh,
+            clickId: msg.clickId || "",
+            instant: document.hidden
+          });
+        } else {
+          await fetchMessages(true, { force: true });
+        }
       }
     });
   }
@@ -3411,6 +3505,7 @@
     if (!state.authReady) return;
     if (document.hidden) return;
     if ($("auth-gate")?.classList.contains("open")) return;
+    consumePendingNavIntent({ instant: true });
     const now = Date.now();
     if (now - lastResumeSync < 800) return;
     lastResumeSync = now;
@@ -3435,6 +3530,7 @@
     initServiceWorker();
     await fetchMessages(true);
     if (state.route === "chat" && state.activeChatId) {
+      clearPendingNavIntent();
       openChat(state.activeChatId, { fromPopstate: true, instant: true });
     } else if (state.route === "settings") {
       openSettings({ fromPopstate: true, instant: true });
@@ -3444,6 +3540,8 @@
       openCredsSubpage({ fromPopstate: true, instant: true });
     } else if (state.route === "folders") {
       openFoldersSubpage("settings", "", { fromPopstate: true, instant: true });
+    } else {
+      await consumePendingNavIntent({ instant: true });
     }
   }).catch(() => {
     state.authReady = false;

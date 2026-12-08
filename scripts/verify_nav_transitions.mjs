@@ -503,7 +503,41 @@ async function main() {
     assert.equal(t6.url, "/", "T6: expected URL /");
     results.push({ name: "T6 unread rapid return (<400ms pendingListSync)", betaUnreadStillPresent, ...t6 });
 
-    console.log("ALL 6 REAL CHROMIUM NAVIGATION TESTS PASSED:");
+    // ------------------------------------------------------------------
+    // TEST 7: Notification click Cache-Storage wakeup fallback (dropped postMessage)
+    // ------------------------------------------------------------------
+    await seedMessages(baseUrl, pushToken, [
+      { group: "Alpha", title: "Wakeup Ping", body: "Direct to chat via Cache intent" }
+    ]);
+    await page.eval(`(async () => {
+      const cache = await caches.open("onepush-nav-intent-v1");
+      await cache.put("/__onepush_pending_nav__", new Response(JSON.stringify({
+        clickId: "test-click-1",
+        channel: "Alpha",
+        id: "",
+        ts: Date.now()
+      }), { headers: { "Content-Type": "application/json" } }));
+    })()`);
+    await page.eval(`window.dispatchEvent(new Event("focus"))`);
+    await page.waitFor(`() => document.getElementById("nav-vp").classList.contains("show-chat") && document.getElementById("chat-title").textContent === "Alpha"`);
+    await page.waitFor(`() => document.getElementById("chat-canvas").textContent.includes("Direct to chat via Cache intent")`);
+    const intentCleared = await page.eval(`(async () => {
+      const cache = await caches.open("onepush-nav-intent-v1");
+      return !(await cache.match("/__onepush_pending_nav__"));
+    })()`);
+    assert.equal(intentCleared, true, "T7: pending nav intent cache entry must be cleared after consumption");
+    await resetProbes(page);
+    await page.eval(`document.getElementById("chat-back-btn").click()`);
+    await sleep(500);
+    const t7 = await readProbeSnapshot(page);
+    assert.equal(t7.url, "/", "T7: expected URL / after returning from notification chat");
+    await page.eval(`window.dispatchEvent(new Event("focus"))`);
+    await sleep(250);
+    const stayedOnList = await page.eval(`!document.getElementById("nav-vp").classList.contains("show-chat")`);
+    assert.equal(stayedOnList, true, "T7: subsequent focus must not re-open consumed notification chat");
+    results.push({ name: "T7 notification Cache-intent wakeup + single-shot consume", intentCleared, stayedOnList, ...t7 });
+
+    console.log("ALL 7 REAL CHROMIUM NAVIGATION TESTS PASSED:");
     for (const r of results) {
       console.log(`- [PASS] ${r.name}:`, JSON.stringify({
         url: r.url,
