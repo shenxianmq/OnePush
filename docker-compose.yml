@@ -1,0 +1,17 @@
+services:
+  simplepush:
+    build: .
+    container_name: simplepush
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      - TZ=Asia/Shanghai
+      - LISTEN_ADDR=:8787
+      - DATA_DIR=/data
+      # 可选：自定义固定密钥，留空则首次启动自动生成并写入 /data/state.json
+      # - PUSH_TOKEN=your-secret-token
+      # 建议填你的邮箱或域名（Apple Web Push VAPID 要求）
+      - PUSH_SUBJECT=push@simplepush.local
+    volumes:
+      - ./data:/data

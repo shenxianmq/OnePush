@@ -1,0 +1,1380 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="color-scheme" content="dark light" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="One" />
+<meta name="theme-color" id="meta-theme-color" content="#000000" />
+<title>One</title>
+<link rel="manifest" id="link-manifest" href="/manifest.json" />
+<link rel="apple-touch-icon" id="link-apple-icon" sizes="180x180" href="/icon-fatpup-180-v3.png" />
+<link rel="icon" id="link-favicon" type="image/png" href="/icon-fatpup-64-v3.png" />
+<script>
+  try {
+    var p = JSON.parse(localStorage.getItem("one_prefs_v3") || "{}");
+    var qIcon = (new URLSearchParams(location.search).get("icon") || "").toLowerCase();
+    var iconKey = (qIcon === "whitepup" || qIcon === "fatpup") ? qIcon : (p.appIcon === "whitepup" ? "whitepup" : "fatpup");
+    window.__oneBootIcon = iconKey;
+    var t = p.theme === "light" ? "light" : (p.theme === "system" && window.matchMedia && !window.matchMedia("(prefers-color-scheme: dark)").matches ? "light" : "dark");
+    var root = document.documentElement;
+    root.dataset.theme = t;
+    var topCol = t === "dark" ? "#000000" : "#ffffff";
+    var tc = document.getElementById("meta-theme-color");
+    if (tc && tc.getAttribute("content") !== topCol) tc.setAttribute("content", topCol);
+    root.style.setProperty("--top-cap-bg", topCol);
+    if (iconKey === "whitepup") {
+      var fav = document.getElementById("link-favicon");
+      var apl = document.getElementById("link-apple-icon");
+      var man = document.getElementById("link-manifest");
+      if (fav && fav.getAttribute("href") !== "/icon-whitepup-64-v3.png") fav.setAttribute("href", "/icon-whitepup-64-v3.png");
+      if (apl && apl.getAttribute("href") !== "/icon-whitepup-180-v3.png") apl.setAttribute("href", "/icon-whitepup-180-v3.png");
+      if (man && man.getAttribute("href") !== "/manifest.json?icon=whitepup") man.setAttribute("href", "/manifest.json?icon=whitepup");
+    }
+  } catch (e) {}
+</script>
+<style>
+  :root {
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+
+    /* Pure Neutral Light Palette (Zero Slate, Zero Green) */
+    --bg: #ffffff;
+    --bg-grouped: #f2f2f7;
+    --surface: #ffffff;
+    --surface-2: #efeff2;
+    --pressed: #e5e5ea;
+    --search-bg: #eeeeef;
+    --hairline: rgba(0, 0, 0, 0.08);
+    --hairline-strong: rgba(0, 0, 0, 0.14);
+    --text: #111113;
+    --text-2: #636366;
+    --text-3: #8e8e93;
+
+    --bar-bg: #ffffff;
+    --bar-grouped-bg: #f2f2f7;
+    --glass-btn: rgba(0, 0, 0, 0.055);
+    --glass-btn-active: rgba(0, 0, 0, 0.11);
+
+    --chat-bg: #f2f2f7;
+    --bubble-bg: #ffffff;
+    --bubble-shadow: 0 1px 2px rgba(0, 0, 0, 0.055), 0 0 0 0.5px rgba(0, 0, 0, 0.05);
+    --quote-bg: rgba(0, 0, 0, 0.042);
+    --code-bg: rgba(0, 122, 255, 0.09);
+    --service-bg: rgba(0, 0, 0, 0.065);
+    --service-text: #55555b;
+    --muted-badge: #c7c7cc;
+    --inline-bg: #ffffff;
+    --inline-active: #ededf0;
+    --folder-track-bg: #eeeeef;
+    --folder-track-border: rgba(0, 0, 0, 0.06);
+    --folder-track-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.72);
+    --folder-pill-bg: #ffffff;
+    --folder-pill-shadow: 0 1px 4px rgba(0, 0, 0, 0.09), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+    --folder-badge-bg: rgba(0, 0, 0, 0.11);
+    --folder-badge-text: #55555b;
+    --float-surface: #ffffff;
+    --float-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(0, 0, 0, 0.12), 0 20px 52px rgba(0, 0, 0, 0.16);
+    --dlg-input-bg: rgba(0, 0, 0, 0.052);
+    --dlg-input-bg-focus: rgba(0, 0, 0, 0.072);
+    --dlg-input-border: rgba(0, 0, 0, 0.06);
+    --dlg-input-border-focus: rgba(0, 0, 0, 0.14);
+    --hover: rgba(0, 0, 0, 0.038);
+
+    /* Dynamic Accent Palette (5 Non-Green Curated Palettes) */
+    --accent: #007aff;
+    --on-accent: #ffffff;
+    --tint: rgba(0, 122, 255, 0.10);
+    --danger: #ff3b30;
+    --orange: #ff9500;
+
+    --ease-ios: cubic-bezier(0.32, 0.72, 0, 1);
+    --font-size: 15px;
+    --swipe-btn-w: 72px;
+  }
+
+  html[data-theme="dark"] {
+    /* Pure Telegram iOS Dark Palette (Unified Pure Black Canvas — Zero Safe-Area Seam) */
+    --bg: #000000;
+    --bg-grouped: #000000;
+    --surface: #1c1c1e;
+    --surface-2: #2c2c2e;
+    --pressed: #3a3a3c;
+    --search-bg: #1c1c1e;
+    --hairline: rgba(255, 255, 255, 0.09);
+    --hairline-strong: rgba(255, 255, 255, 0.16);
+    --text: #f5f5f7;
+    --text-2: #98989f;
+    --text-3: #6e6e73;
+
+    --bar-bg: #000000;
+    --bar-grouped-bg: #000000;
+    --glass-btn: rgba(255, 255, 255, 0.10);
+    --glass-btn-active: rgba(255, 255, 255, 0.18);
+
+    --chat-bg: #000000;
+    --bubble-bg: #1c1c1e;
+    --bubble-shadow: 0 1px 3px rgba(0, 0, 0, 0.36), inset 0 0.5px 0 rgba(255, 255, 255, 0.07), 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+    --quote-bg: rgba(255, 255, 255, 0.055);
+    --code-bg: rgba(255, 255, 255, 0.085);
+    --service-bg: rgba(255, 255, 255, 0.10);
+    --service-text: rgba(255, 255, 255, 0.82);
+    --muted-badge: #48484a;
+    --inline-bg: #1c1c1e;
+    --inline-active: #2c2c2e;
+    --folder-track-bg: rgba(255, 255, 255, 0.105);
+    --folder-track-border: rgba(255, 255, 255, 0.14);
+    --folder-track-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
+    --folder-pill-bg: rgba(255, 255, 255, 0.13);
+    --folder-pill-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.14), 0 1px 4px rgba(0, 0, 0, 0.28);
+    --folder-badge-bg: rgba(255, 255, 255, 0.22);
+    --folder-badge-text: rgba(255, 255, 255, 0.92);
+    --float-surface: #252528;
+    --float-shadow: 0 0 0 1px rgba(255, 255, 255, 0.15), 0 10px 28px rgba(0, 0, 0, 0.78), 0 24px 64px rgba(0, 0, 0, 0.94), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --dlg-input-bg: rgba(255, 255, 255, 0.075);
+    --dlg-input-bg-focus: rgba(255, 255, 255, 0.105);
+    --dlg-input-border: rgba(255, 255, 255, 0.07);
+    --dlg-input-border-focus: rgba(255, 255, 255, 0.15);
+    --hover: rgba(255, 255, 255, 0.055);
+    --danger: #ff5247;
+    --orange: #ff9f0a;
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; overscroll-behavior: none;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    font-size: var(--font-size); line-height: 1.48;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input { font: inherit; color: inherit; outline: none; }
+  input { caret-color: var(--accent); }
+  button { border: none; background: none; cursor: pointer; padding: 0; user-select: none; -webkit-user-select: none; }
+
+  /* Full-bleed Standalone PWA shell locked strictly to physical viewport (no 100lvh bottom overflow) */
+  .app-shell {
+    position: fixed; inset: 0; width: 100%; height: 100%;
+    background: var(--bg); overflow: hidden; display: flex; flex-direction: column;
+  }
+  @media (min-width: 600px) {
+    body { background: #141416; }
+    html[data-theme="light"] body { background: #e8e8ed; }
+    .app-shell {
+      left: 50%; right: auto; width: 520px; height: 100dvh; transform: translateX(-50%);
+      box-shadow: 0 0 0 0.5px var(--hairline-strong), 0 24px 64px rgba(0, 0, 0, 0.28);
+    }
+    html[data-theme="light"] .app-shell {
+      box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 12px 36px rgba(0, 0, 0, 0.10);
+    }
+  }
+
+  /* ===================== NAVIGATION STACK ===================== */
+  .nav-viewport { position: relative; flex: 1; width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
+  .nav-page {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    background: var(--bg);
+    transition: transform 0.38s cubic-bezier(0.22, 0.88, 0.32, 1), opacity 0.30s ease;
+  }
+  .nav-page.dragging { transition: none !important; will-change: transform; }
+  .nav-page.animating { will-change: transform; }
+  .nav-viewport.no-nav-transition .nav-page { transition: none !important; }
+
+  .page-list { z-index: 10; transform: translateX(0); }
+  .nav-viewport.has-sub .page-list { transform: translateX(-26%); opacity: 0.78; pointer-events: none; }
+
+  .page-chat {
+    z-index: 20; background: var(--chat-bg);
+    transform: translateX(100%); pointer-events: none;
+  }
+  .nav-viewport.show-chat .page-chat,
+  .page-chat.dragging {
+    box-shadow: -10px 0 32px rgba(0, 0, 0, 0.20);
+  }
+  .nav-viewport.show-chat .page-chat { transform: translateX(0); pointer-events: auto; }
+
+  .page-settings {
+    z-index: 30; background: var(--bg-grouped);
+    transform: translateX(100%); pointer-events: none;
+  }
+  .nav-viewport.show-settings .page-settings,
+  .page-settings.dragging {
+    box-shadow: -10px 0 32px rgba(0, 0, 0, 0.20);
+  }
+  .nav-viewport.show-settings .page-settings { transform: translateX(0); pointer-events: auto; }
+  .nav-viewport.show-settings.has-l2 .page-settings { transform: translateX(-26%); opacity: 0.78; pointer-events: none; }
+
+  .page-l2 {
+    z-index: 40; background: var(--bg-grouped);
+    transform: translateX(100%); pointer-events: none;
+  }
+  .nav-viewport.show-tokens #page-tokens,
+  .nav-viewport.show-creds #page-creds,
+  .nav-viewport.show-folders #page-folders,
+  .nav-viewport.show-folders-root #page-folders,
+  .page-l2.dragging {
+    box-shadow: -10px 0 32px rgba(0, 0, 0, 0.20);
+  }
+  .nav-viewport.show-tokens #page-tokens,
+  .nav-viewport.show-creds #page-creds,
+  .nav-viewport.show-folders #page-folders { transform: translateX(0); pointer-events: auto; }
+  .nav-viewport.show-folders-root #page-folders { z-index: 35; transform: translateX(0); pointer-events: auto; }
+
+  /* ===================== AVATARS & BRAND ===================== */
+  .av {
+    border-radius: 50%; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-weight: 700; color: #fff; overflow: hidden;
+    position: relative; cursor: pointer;
+    transition: transform 0.14s ease;
+  }
+  .av:active { transform: scale(0.95); }
+  .av.has-img { background: transparent !important; }
+  .av.has-img.is-loading { background: var(--surface-2) !important; }
+  .av img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
+  .av-56 { width: 56px; height: 56px; font-size: 21px; }
+  .av-54 { width: 54px; height: 54px; font-size: 20px; }
+  .av-42 { width: 42px; height: 42px; font-size: 16.5px; }
+  .av-34 { width: 34px; height: 34px; font-size: 13.5px; }
+
+  .brand-mini {
+    width: 28px; height: 28px; border-radius: 7.5px; overflow: hidden; flex-shrink: 0;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.20);
+  }
+  .brand-mini img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+  /* Solid viewport-level status-bar cap prevents iOS 26 Liquid Glass progressive blur bleed */
+  .ios-top-cap {
+    position: fixed; top: 0; left: 0; right: 0;
+    height: var(--safe-top);
+    background: var(--top-cap-bg, var(--bg));
+    z-index: 95; pointer-events: none;
+    transition: background-color 0.20s ease;
+  }
+
+  /* ===================== UNIFIED 44PT SAFE-TOP HEADERS ===================== */
+  /* Compact symmetrical header in standard browsers; +24px clearance reserved for iOS 26 standalone PWA */
+  .tg-list-header {
+    padding: calc(var(--safe-top) + 8px) 16px 0;
+    background: var(--bg);
+    flex-shrink: 0;
+  }
+  .tg-nav-row {
+    height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .tg-nav-brand { display: inline-flex; align-items: center; gap: 9px; }
+  .tg-nav-title { font-size: 22px; font-weight: 750; letter-spacing: -0.025em; color: var(--text); line-height: 1; }
+  .tg-circle-btn {
+    width: 38px; height: 38px; border-radius: 50%;
+    background: var(--glass-btn); color: var(--text);
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: background 0.14s, transform 0.14s;
+  }
+  .tg-circle-btn:active { background: var(--glass-btn-active); transform: scale(0.94); }
+
+  /* Search Bar with Clear Button (iOS 26 Capsule Harmonized) */
+  .tg-search-wrap {
+    margin-top: 6px; margin-bottom: 10px;
+    height: 36px; border-radius: 18px;
+    background: var(--search-bg); border: 0.5px solid transparent;
+    display: flex; align-items: center; padding: 0 12px; gap: 7px; color: var(--text-2);
+    transition: border-color 0.14s ease, background-color 0.14s ease;
+  }
+  .tg-search-wrap:focus-within { border-color: var(--hairline-strong); }
+  .tg-search-wrap input {
+    border: none; background: transparent; color: var(--text); font-size: 15px; flex: 1; min-width: 0;
+  }
+  .tg-search-wrap input::placeholder { color: var(--text-3); }
+  .tg-search-clear {
+    width: 18px; height: 18px; border-radius: 50%;
+    background: var(--text-3); color: var(--bg);
+    display: none; align-items: center; justify-content: center; flex-shrink: 0;
+    font-size: 11px; font-weight: 700; line-height: 1;
+  }
+  .tg-search-clear.show { display: inline-flex; }
+
+  /* iOS 26 Telegram Liquid Glass Capsule Folder Track */
+  .tg-folder-bar {
+    display: none; align-items: center; gap: 2px;
+    width: fit-content; max-width: calc(100% - 32px);
+    margin: 0 16px 8px; padding: 3px; height: 38px;
+    border-radius: 999px;
+    background: var(--folder-track-bg);
+    border: 0.5px solid var(--folder-track-border);
+    box-shadow: var(--folder-track-shadow);
+    overflow-x: auto; scrollbar-width: none; flex-shrink: 0;
+  }
+  .tg-folder-bar::-webkit-scrollbar { display: none; }
+  .tg-folder-tab {
+    position: relative; height: 32px; padding: 0 13px; border-radius: 999px; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    font-size: 14px; font-weight: 560; color: var(--text-2);
+    -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
+    transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+  }
+  .tg-folder-tab.active {
+    background: var(--folder-pill-bg); color: var(--text); font-weight: 640;
+    box-shadow: var(--folder-pill-shadow);
+  }
+  .tg-tab-count {
+    min-width: 19px; height: 19px; padding: 0 5.5px; border-radius: 999px;
+    background: var(--folder-badge-bg); color: var(--folder-badge-text);
+    font-size: 11.5px; font-weight: 660; line-height: 1; font-variant-numeric: tabular-nums;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .tg-folder-tab.active .tg-tab-count { background: var(--accent); color: var(--on-accent); }
+
+  /* ===================== CHANNEL LIST ===================== */
+  .tg-list-scroll {
+    flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    background: var(--bg); padding-bottom: calc(18px + var(--safe-bottom));
+    scrollbar-width: none;
+  }
+  .tg-list-scroll::-webkit-scrollbar { display: none; }
+  .tg-row-shell { position: relative; overflow: hidden; background: var(--bg); }
+  .tg-swipe-tray {
+    position: absolute; top: 1px; right: 0; bottom: 1px; display: flex; z-index: 1;
+    visibility: hidden; opacity: 0; pointer-events: none;
+  }
+  .tg-row-shell.is-swipe-active .tg-swipe-tray {
+    visibility: visible; opacity: 1; pointer-events: auto;
+  }
+  .tg-swipe-btn {
+    width: var(--swipe-btn-w); color: #fff; font-size: 12px; font-weight: 600;
+    white-space: nowrap;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    transition: filter 0.12s ease;
+  }
+  .tg-swipe-btn:active { filter: brightness(0.9); }
+  .tg-swipe-btn.mute { background: #d97706; }
+  .tg-swipe-btn.pin { background: var(--accent); color: var(--on-accent); }
+  .tg-swipe-btn.delete { background: var(--danger); color: #ffffff; }
+  .tg-chat-row {
+    position: relative; z-index: 2; display: flex; align-items: center; gap: 12px;
+    padding: 10px 16px 10px 14px; min-height: 76px;
+    background: var(--bg); cursor: pointer; touch-action: pan-y;
+    -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
+    transition: transform 0.22s var(--ease-ios), background-color 0.14s ease;
+  }
+  .tg-chat-row.is-opening { background: var(--pressed); transition: transform 0.22s var(--ease-ios); }
+  .tg-chat-row.is-holding { background: var(--pressed); }
+  .tg-chat-row::after {
+    content: ""; position: absolute; left: 80px; right: 0; bottom: 0;
+    height: 0.5px; background: var(--hairline);
+  }
+  .tg-row-shell:last-child .tg-chat-row::after { display: none; }
+  .tg-chat-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .tg-chat-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .tg-chat-name {
+    font-size: 16px; font-weight: 600; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    display: inline-flex; align-items: center; gap: 5px; min-width: 0;
+  }
+  .tg-chat-time { font-size: 12px; color: var(--text-3); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+  .tg-chat-bottom { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .tg-chat-preview {
+    font-size: 14px; line-height: 1.38; color: var(--text-2);
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; flex: 1;
+  }
+  .tg-row-meta { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; margin-top: 2px; }
+  .tg-pin-mark { color: var(--text-3); display: inline-flex; align-items: center; }
+  .tg-unread-badge {
+    min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px;
+    background: var(--accent); color: var(--on-accent);
+    font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .tg-unread-badge.muted { background: var(--muted-badge); color: #fff; }
+
+  /* Empty & Search No-Match States */
+  .empty-state {
+    height: 100%; min-height: 360px; padding: 48px 28px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 12px; text-align: center; color: var(--text-2);
+  }
+  .empty-icon {
+    width: 66px; height: 66px; border-radius: 17px; overflow: hidden;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22);
+  }
+  .empty-icon img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .empty-search-icon { color: var(--text-3); opacity: 0.65; }
+  .empty-title { font-size: 16px; font-weight: 600; color: var(--text); }
+  .empty-sub { font-size: 13.5px; color: var(--text-2); max-width: 250px; }
+  .empty-btn {
+    margin-top: 4px; height: 38px; padding: 0 18px; border-radius: 999px;
+    background: var(--accent); color: var(--on-accent); font-size: 14px; font-weight: 600;
+  }
+  .empty-btn.secondary { background: var(--surface-2); color: var(--text); }
+  .empty-btn:active { transform: scale(0.97); }
+
+  /* ===================== SUBPAGE / CHAT 44PT SOLID HEADERS ===================== */
+  /* Solid opaque header (zero backdrop-filter); standalone PWA adds iOS 26 blur-tail buffer */
+  .sub-header {
+    padding: calc(var(--safe-top) + 8px) 12px 8px;
+    background: var(--bar-bg);
+    border-bottom: 0.5px solid var(--hairline);
+    flex-shrink: 0; position: relative; z-index: 15;
+  }
+  @media (display-mode: standalone) {
+    .tg-list-header { padding-top: calc(var(--safe-top) + 24px); }
+    .sub-header { padding-top: calc(var(--safe-top) + 24px); }
+  }
+  .sub-header.grouped { background: var(--bar-grouped-bg); }
+  .sub-header-row {
+    height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .nav-back-btn {
+    color: var(--accent); display: inline-flex; align-items: center; gap: 3px;
+    font-size: 16px; font-weight: 500; min-width: 72px; height: 44px; padding-right: 6px;
+  }
+  .nav-back-btn:active { opacity: 0.55; }
+  .nav-back-badge {
+    font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums;
+    background: var(--accent); color: var(--on-accent);
+    padding: 1px 6.5px; border-radius: 999px; line-height: 1.35;
+  }
+  .sub-header-center {
+    flex: 1; min-width: 0; text-align: center;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+  }
+  .sub-header-title {
+    font-size: 16.5px; font-weight: 650; color: var(--text); line-height: 1.25;
+    max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  html[data-theme="dark"] .sub-header-title { color: #ffffff; }
+  .sub-header-sub { font-size: 11.5px; color: var(--text-2); margin-top: 1px; line-height: 1.2; }
+  .sub-header-right {
+    min-width: 72px; height: 44px; display: flex; align-items: center; justify-content: flex-end; position: relative;
+  }
+
+  /* Channel Action Popover (anchored to header avatar, auto-closes before modals) */
+  .ch-menu-pop {
+    position: absolute; top: 46px; right: 0; z-index: 60;
+    min-width: 176px; padding: 5px; border-radius: 14px;
+    background: var(--float-surface); border: none;
+    box-shadow: var(--float-shadow);
+    display: none; flex-direction: column; gap: 1px;
+    transform-origin: top right;
+  }
+  .ch-menu-pop.open { display: flex; }
+  .ch-menu-item {
+    height: 40px; padding: 0 12px; border-radius: 9px;
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    font-size: 14.5px; font-weight: 500; color: var(--text); text-align: left;
+  }
+  .ch-menu-item svg { color: var(--text-2); flex-shrink: 0; }
+  .ch-menu-item + .ch-menu-item { border-top: 0.5px solid var(--hairline); border-top-left-radius: 0; border-top-right-radius: 0; }
+  .ch-menu-item:active { background: var(--surface-2); }
+
+  /* ===================== TG CHAT ROOM (BOTTOM-ALIGNED AVATAR & TAIL) ===================== */
+  .tg-chat-canvas {
+    flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; background: var(--chat-bg);
+    padding: 16px 12px calc(22px + max(var(--safe-bottom), 20px)); display: flex; flex-direction: column;
+    overflow-anchor: auto; scroll-padding-top: 14px;
+    scrollbar-width: none;
+  }
+  .tg-chat-canvas::-webkit-scrollbar { display: none; }
+  .tg-chat-stack { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
+  .tg-date-row { display: flex; justify-content: center; margin: 4px 0 4px; }
+  .tg-date-pill {
+    font-size: 12px; font-weight: 600; color: var(--service-text);
+    background: var(--service-bg); padding: 3px 11px; border-radius: 999px;
+  }
+
+  .tg-msg-item { display: flex; flex-direction: column; width: 100%; }
+  .tg-msg-item.tight { margin-top: -5px; }
+  .tg-msg-row { display: flex; align-items: flex-end; gap: 9px; width: 100%; }
+  .tg-av-slot { width: 42px; flex-shrink: 0; display: flex; align-items: flex-end; }
+  .tg-msg-bubble-wrap {
+    flex: 1; min-width: 0; max-width: calc(100% - 51px);
+  }
+  .tg-bubble {
+    width: 100%; background: var(--bubble-bg); border-radius: 17px;
+    box-shadow: var(--bubble-shadow); overflow: hidden;
+    -webkit-touch-callout: none;
+    transition: box-shadow 0.25s ease;
+  }
+  .tg-bubble.has-tail { border-bottom-left-radius: 5px; }
+  @keyframes searchHitPulse {
+    0% { box-shadow: 0 0 0 1.5px var(--accent), var(--bubble-shadow); }
+    70% { box-shadow: 0 0 0 1.5px var(--accent), var(--bubble-shadow); }
+    100% { box-shadow: var(--bubble-shadow); }
+  }
+  .tg-bubble.is-search-hit { animation: searchHitPulse 1.6s ease; }
+  .tg-bubble-pad { position: relative; padding: 10px 13px 8px; }
+  .tg-bubble-meta {
+    display: flex; align-items: center; justify-content: flex-end;
+    margin-top: 4px; line-height: 1;
+  }
+  .tg-bubble-meta.inline-time {
+    position: absolute; right: 13px; bottom: 8px; margin-top: 0; pointer-events: none;
+  }
+  .tg-time-spacer {
+    display: inline-block; width: 42px; height: 1px; vertical-align: baseline;
+    pointer-events: none; user-select: none; -webkit-user-select: none;
+  }
+  .tg-msg-time {
+    font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums;
+  }
+
+  /* Inline Action Buttons */
+  .tg-inline-kb { width: 100%; padding-left: 51px; display: flex; gap: 5px; margin-top: 5px; flex-wrap: wrap; }
+  .tg-kb-btn {
+    flex: 1; min-width: 96px; height: 38px; border-radius: 11px;
+    background: var(--inline-bg); border: 0.5px solid var(--hairline);
+    color: var(--accent); font-size: 13.5px; font-weight: 600;
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 0 10px;
+    transition: background-color 0.14s ease;
+  }
+  .tg-kb-btn.primary { color: var(--accent); }
+  .tg-kb-btn:first-child { border-bottom-left-radius: 14px; }
+  .tg-kb-btn:last-child { border-bottom-right-radius: 14px; }
+  .tg-kb-btn:active { background: var(--inline-active); }
+
+  /* ===================== MARKDOWNV2 & ANTI-CROP MEDIA ===================== */
+  .media-grid {
+    display: grid; gap: 2px; overflow: hidden; background: var(--chat-bg);
+  }
+  .media-grid.n1 { grid-template-columns: 1fr; }
+  .media-grid.n2 { grid-template-columns: 1fr; }
+  .media-grid.n3, .media-grid.n4 { grid-template-columns: 1fr 1fr; }
+  .media-cell { width: 100%; overflow: hidden; background: var(--surface-2); }
+  .media-cell img { width: 100%; height: 100%; display: block; object-fit: cover; cursor: zoom-in; }
+  .media-grid.n1 .media-cell { aspect-ratio: 16 / 9; max-height: 280px; }
+  .media-grid.n2 .media-cell { aspect-ratio: 16 / 9; max-height: 215px; }
+  .media-grid.n3 .media-cell, .media-grid.n4 .media-cell { aspect-ratio: 4/3; }
+  .media-grid.n3 .media-cell:first-child { grid-column: span 2; aspect-ratio: 16/9; }
+
+  .md-body {
+    font-size: var(--font-size); line-height: 1.52; color: var(--text);
+    word-break: break-word; user-select: text; -webkit-user-select: text;
+    text-wrap: pretty;
+  }
+  .md-body.clamped {
+    display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .md-expand {
+    margin-top: 5px; color: var(--accent); font-size: 13px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 3px;
+  }
+  .md-body h3 { margin: 0 0 6px; font-size: 15.5px; font-weight: 680; line-height: 1.35; color: var(--text); text-wrap: pretty; }
+  .md-body p { margin: 0 0 6px; text-wrap: pretty; }
+  .md-body p:last-child { margin-bottom: 0; }
+  .md-body ul { margin: 6px 0 6px; padding-left: 18px; }
+  .md-body li { margin: 0; text-wrap: pretty; }
+  .md-body li + li { margin-top: 6px; }
+  .md-body strong { font-weight: 620; color: var(--text); }
+  .md-body a { color: var(--accent); text-decoration: none; }
+
+  /* Borderless clean inline code + elevated OTP monospace pill */
+  .md-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13px; padding: 1.5px 6px; margin: 0 2px; border-radius: 6px;
+    background: var(--code-bg); color: var(--accent);
+    cursor: pointer; display: inline-block; vertical-align: baseline;
+    transition: background 0.14s, color 0.14s;
+  }
+  .md-code.otp-code {
+    font-size: 16.5px; font-weight: 700; letter-spacing: 0.06em; padding: 2px 8px;
+  }
+  .md-code.copied { background: var(--accent); color: var(--on-accent); }
+  .md-spoiler {
+    padding: 1px 6px; border-radius: 5px; cursor: pointer;
+    background-color: rgba(142, 142, 147, 0.30);
+    background-image: radial-gradient(rgba(255, 255, 255, 0.30) 1px, transparent 0);
+    background-size: 6px 6px;
+    color: transparent;
+    transition: background-color 0.2s, color 0.2s;
+  }
+  html[data-theme="light"] .md-spoiler {
+    background-image: radial-gradient(rgba(0, 0, 0, 0.22) 1px, transparent 0);
+  }
+  .md-spoiler.revealed { background-color: var(--surface-2); background-image: none; color: var(--text); }
+
+  /* Pure neutral quote block (zero side stripe, zero Slate) */
+  .md-quote {
+    margin: 7px 0; padding: 9px 12px; border-radius: 10px;
+    background: var(--quote-bg); color: var(--text-2); font-size: 13.5px; line-height: 1.5;
+  }
+  .md-quote .md-code { border: 0.5px solid var(--hairline-strong); }
+  .md-pre {
+    margin: 7px 0; border-radius: 10px; background: var(--surface-2);
+    border: 0.5px solid var(--hairline); overflow: hidden;
+  }
+  .md-pre-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 5px 10px; font-size: 11px; color: var(--text-3);
+    border-bottom: 0.5px solid var(--hairline);
+  }
+  .md-pre-copy { color: var(--accent); font-size: 11.5px; font-weight: 600; padding: 2px 6px; border-radius: 5px; }
+  .md-pre pre {
+    margin: 0; padding: 9px 14px; overflow-x: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.48; color: var(--text);
+    scrollbar-width: thin; scrollbar-color: rgba(142, 142, 147, 0.35) transparent;
+  }
+  .md-pre pre::-webkit-scrollbar { height: 3px; }
+  .md-pre pre::-webkit-scrollbar-track { background: transparent; }
+  .md-pre pre::-webkit-scrollbar-thumb { background: rgba(142, 142, 147, 0.35); border-radius: 999px; }
+  @media (hover: none) {
+    .md-pre pre { scrollbar-width: none; }
+    .md-pre pre::-webkit-scrollbar { display: none; }
+  }
+  .md-table-wrap { margin: 7px 0; overflow-x: auto; border-radius: 10px; border: 0.5px solid var(--hairline); }
+  .md-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .md-table th, .md-table td { padding: 6px 9px; text-align: left; border-bottom: 0.5px solid var(--hairline); white-space: nowrap; }
+  .md-table th { background: var(--surface-2); color: var(--text-2); font-weight: 600; }
+  .md-table tr:last-child td { border-bottom: none; }
+
+  /* ===================== iOS INSET GROUPED SETTINGS & SUBPAGES ===================== */
+  .sub-scroll {
+    flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    padding: 8px 16px calc(18px + var(--safe-bottom));
+    display: flex; flex-direction: column; gap: 9px;
+    scrollbar-width: none;
+  }
+  .sub-scroll::-webkit-scrollbar { display: none; }
+  .ios-sec-title {
+    font-size: 12px; font-weight: 600; color: var(--text-3);
+    padding: 0 12px 4px; letter-spacing: 0.01em;
+  }
+  .ios-group {
+    border-radius: 14px; background: var(--surface);
+    border: 0.5px solid var(--hairline); overflow: hidden;
+  }
+  .ios-row {
+    width: 100%; min-height: 44px; padding: 8px 14px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    text-align: left; color: var(--text);
+  }
+  .ios-row + .ios-row { border-top: 0.5px solid var(--hairline); }
+  button.ios-row:active { background: var(--pressed); }
+  .ios-row-col {
+    width: 100%; padding: 8px 14px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .ios-row-col + .ios-row-col,
+  .ios-row + .ios-row-col,
+  .ios-row-col + .ios-row { border-top: 0.5px solid var(--hairline); }
+  .ios-row-title { font-size: 15px; font-weight: 500; color: var(--text); }
+  .ios-row-right {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 14px; color: var(--text-2); flex-shrink: 0;
+  }
+  .ios-row-danger {
+    justify-content: center; color: var(--danger); font-size: 15.5px; font-weight: 600;
+  }
+
+  /* Native iOS Switch */
+  .ios-switch {
+    position: relative; width: 48px; height: 29px; border-radius: 999px;
+    background: var(--surface-2); border: 0.5px solid var(--hairline-strong);
+    flex-shrink: 0; transition: background 0.20s var(--ease-ios), border-color 0.20s;
+  }
+  .ios-switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 24px; height: 24px; border-radius: 50%;
+    background: #ffffff; box-shadow: 0 2px 5px rgba(0, 0, 0, 0.26);
+    transition: transform 0.22s var(--ease-ios);
+  }
+  .ios-switch.on { background: var(--accent); border-color: transparent; }
+  .ios-switch.on::after { transform: translateX(19px); }
+  .ios-switch:disabled { opacity: 0.55; }
+
+  /* Segmented Control */
+  .seg-ctrl {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; padding: 3px;
+    border-radius: 10px; background: var(--surface-2);
+  }
+  .seg-ctrl.two { grid-template-columns: 1fr 1fr; }
+  .seg-ctrl.four { grid-template-columns: repeat(4, 1fr); }
+  .seg-ctrl button {
+    height: 34px; border-radius: 7.5px; font-size: 13px; font-weight: 600; color: var(--text-2);
+    transition: background 0.16s, color 0.16s;
+  }
+  .seg-ctrl button.active {
+    background: var(--surface); color: var(--text);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.16);
+  }
+  html[data-theme="dark"] .seg-ctrl button.active { background: #3a3a3c; color: #ffffff; }
+
+  /* Accent Swatches */
+  .swatches { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 2px 0; }
+  .swatch {
+    width: 32px; height: 32px; border-radius: 50%; cursor: pointer;
+    border: 0.5px solid rgba(128, 128, 128, 0.24);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.10);
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: transform 0.14s ease;
+  }
+  html[data-theme="dark"] .swatch { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16); }
+  .swatch:active { transform: scale(0.92); }
+  .swatch.active::after {
+    content: ""; width: 10px; height: 10px; border-radius: 50%;
+    background: #ffffff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.34);
+  }
+  .swatches.compact { justify-content: space-between; gap: 6px; padding: 2px 0; }
+  .swatches.compact .swatch { width: 30px; height: 30px; }
+
+  /* Dual App Icon Picker (check badge neatly centered inside right, zero corner overlap) */
+  .icon-picker { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .icon-pick-card {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 9px 11px 9px 9px; border-radius: 13px;
+    background: var(--surface-2); border: 1px solid var(--hairline);
+    text-align: left; transition: background 0.15s, border-color 0.15s;
+  }
+  .icon-pick-card.active {
+    background: var(--tint); border-color: var(--accent);
+  }
+  .icon-pick-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .icon-pick-img { width: 38px; height: 38px; border-radius: 9.5px; overflow: hidden; flex-shrink: 0; box-shadow: 0 2px 6px rgba(0,0,0,0.22); }
+  .icon-pick-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .icon-pick-name { font-size: 13.5px; font-weight: 600; color: var(--text); white-space: nowrap; }
+  .icon-pick-check {
+    width: 18px; height: 18px; border-radius: 50%; flex-shrink: 0;
+    background: var(--accent); color: var(--on-accent);
+    display: none; align-items: center; justify-content: center;
+  }
+  .icon-pick-card.active .icon-pick-check { display: inline-flex; }
+
+  /* ===================== PUSH TOKENS SUBPAGE ===================== */
+  .tok-create-row { display: flex; gap: 8px; align-items: stretch; }
+  .ios-input {
+    width: 100%; height: 42px; padding: 0 13px; border-radius: 11px;
+    background: var(--surface); border: 0.5px solid var(--hairline);
+    color: var(--text); font-size: 15px;
+    transition: border-color 0.14s ease;
+  }
+  .ios-input:focus { border-color: var(--hairline-strong); }
+  .ios-input::placeholder { color: var(--text-3); }
+  .ios-primary-btn {
+    height: 42px; padding: 0 18px; border-radius: 11px; flex-shrink: 0;
+    background: var(--accent); color: var(--on-accent); font-size: 14.5px; font-weight: 600;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    transition: background 0.16s, color 0.16s, opacity 0.14s, transform 0.14s;
+  }
+  .ios-primary-btn.is-idle { background: var(--surface-2); color: var(--text-3); }
+  .ios-primary-btn.full { width: 100%; height: 48px; border-radius: 13px; font-size: 16px; }
+  .ios-primary-btn:active { opacity: 0.84; transform: scale(0.985); }
+  .ios-primary-btn:disabled { opacity: 0.55; }
+
+  .tok-item { padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+  .tok-item + .tok-item { border-top: 0.5px solid var(--hairline); }
+  .tok-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .tok-name { font-size: 15px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tok-time { font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+  .tok-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: var(--text-2);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tok-acts { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+  .tok-act-btn {
+    height: 32px; padding: 0 11px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+    background: var(--surface-2); color: var(--text);
+    display: inline-flex; align-items: center; gap: 4px;
+    transition: background-color 0.14s ease;
+  }
+  .tok-act-btn.primary { color: var(--accent); }
+  .tok-act-btn.danger { color: var(--danger); margin-left: auto; background: transparent; padding: 0 8px; }
+  .tok-act-btn.danger.arm { background: var(--danger); color: #ffffff; padding: 0 11px; }
+  .tok-act-btn:active { background: var(--pressed); }
+
+  /* Grouped Form Inputs (Login & Credentials) */
+  .form-group {
+    border-radius: 14px; background: var(--surface);
+    border: 1px solid var(--hairline); overflow: hidden;
+    transition: border-color 0.14s ease;
+  }
+  .form-group:focus-within { border-color: var(--hairline-strong); }
+  .form-field {
+    display: flex; align-items: center; min-height: 48px; padding: 0 14px; gap: 10px;
+  }
+  .form-field + .form-field { border-top: 0.5px solid var(--hairline); }
+  .form-field label { width: 72px; font-size: 14.5px; color: var(--text-2); flex-shrink: 0; }
+  .form-field input {
+    flex: 1; min-width: 0; height: 46px; border: none; background: transparent;
+    color: var(--text); font-size: 15.5px;
+  }
+  .form-field input::placeholder { color: var(--text-3); }
+  .form-err { font-size: 13px; color: var(--danger); min-height: 18px; padding: 0 6px; }
+
+  /* ===================== FULL-SCREEN NATIVE LOGIN ===================== */
+  .auth-gate {
+    position: fixed; inset: 0; z-index: 95;
+    background: var(--bg-grouped);
+    display: none; flex-direction: column; align-items: center; justify-content: center;
+    padding: calc(var(--safe-top) + 28px) 24px calc(var(--safe-bottom) + 32px);
+  }
+  .auth-gate.open { display: flex; }
+  .auth-inner { width: 100%; max-width: 344px; display: flex; flex-direction: column; gap: 18px; }
+  .auth-hero { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-bottom: 6px; }
+  .auth-logo {
+    width: 72px; height: 72px; border-radius: 18px; overflow: hidden;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.26);
+  }
+  .auth-logo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .auth-title { font-size: 28px; font-weight: 750; letter-spacing: -0.025em; color: var(--text); }
+  .auth-persist-row { display: flex; flex-direction: column; gap: 7px; }
+  .auth-persist-lbl { font-size: 12.5px; font-weight: 600; color: var(--text-3); padding-left: 6px; }
+
+  /* ===================== MASKLESS CENTERED LIGHTWEIGHT DIALOGS ===================== */
+  .dialog-layer {
+    position: fixed; top: var(--vv-top, 0px); left: 0; right: 0; height: var(--vv-height, 100%);
+    z-index: 90;
+    display: flex; align-items: center; justify-content: center; padding: 20px 24px;
+    pointer-events: none; opacity: 0; background: transparent;
+    transition: opacity 0.13s ease;
+  }
+  .dialog-layer.open { pointer-events: auto; opacity: 1; }
+  .dialog-card {
+    width: 100%; max-width: 328px; border-radius: 20px; background: var(--float-surface);
+    border: none; box-shadow: var(--float-shadow);
+    display: flex; flex-direction: column; overflow: hidden;
+    transform: scale(0.96); transition: transform 0.16s var(--ease-ios);
+  }
+  .dialog-layer.open .dialog-card { transform: scale(1); }
+  .dialog-head {
+    padding: 16px 16px 12px 18px; font-size: 16px; font-weight: 680; color: var(--text);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .dlg-close-btn {
+    width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0;
+    background: var(--glass-btn); color: var(--text-2);
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: background-color 0.14s ease, color 0.14s ease;
+  }
+  .dlg-close-btn:active { background: var(--glass-btn-active); color: var(--text); }
+  .dialog-body { padding: 2px 18px 14px; display: flex; flex-direction: column; gap: 12px; }
+  .dialog-foot {
+    padding: 6px 18px 18px; display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+  }
+  .dlg-btn {
+    height: 36px; padding: 0 16px; border-radius: 10px; font-size: 14px; font-weight: 600;
+    background: var(--surface-2); color: var(--text);
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    transition: background-color 0.14s ease, opacity 0.14s ease, transform 0.14s ease;
+  }
+  .dlg-btn.primary { background: var(--accent); color: var(--on-accent); }
+  .dlg-btn.danger { background: var(--danger); color: #ffffff; }
+  .dlg-btn.muted { opacity: 0.52; border: 0.5px solid var(--hairline-strong); }
+  .dlg-btn.is-idle, .dlg-btn:disabled { pointer-events: none; cursor: default; }
+  .dlg-btn.primary.is-idle, .dlg-btn.primary:disabled {
+    background: var(--surface-2); color: var(--text-3); opacity: 1;
+  }
+  .dlg-btn:not(.primary).is-idle, .dlg-btn:not(.primary):disabled { opacity: 0.45; }
+  .dlg-btn:active { transform: scale(0.97); }
+  .dlg-input {
+    width: 100%; height: 42px; padding: 0 14px; border-radius: 12px;
+    background: var(--dlg-input-bg); border: 0.5px solid var(--dlg-input-border);
+    color: var(--text); font-size: 15px;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+  }
+  .dlg-input::placeholder { color: var(--text-3); }
+  .dlg-input:focus {
+    background: var(--dlg-input-bg-focus);
+    border-color: var(--dlg-input-border-focus);
+  }
+
+  /* Bubble Long-Press Context Action Card (maskless centered or tab-anchored) */
+  .dialog-layer.anchored { display: block; padding: 0; }
+  .ctx-card {
+    width: 244px; border-radius: 16px; background: var(--float-surface);
+    border: none; box-shadow: var(--float-shadow);
+    overflow: hidden; padding: 5px; display: flex; flex-direction: column; gap: 1px;
+    transform: scale(0.96); transition: transform 0.15s var(--ease-ios);
+  }
+  .dialog-layer.open .ctx-card { transform: scale(1); }
+  .dialog-layer.anchored .ctx-card {
+    position: fixed; width: 212px;
+    transform-origin: top left; transform: scale(0.94) translateY(-4px);
+  }
+  .dialog-layer.anchored.open .ctx-card { transform: scale(1) translateY(0); }
+  .ctx-item {
+    height: 44px; padding: 0 14px; border-radius: 11px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    font-size: 15px; font-weight: 550; color: var(--text); text-align: left;
+  }
+  .ctx-item svg { flex-shrink: 0; opacity: 0.86; }
+  .ctx-item + .ctx-item { border-top: 0.5px solid var(--hairline); border-top-left-radius: 0; border-top-right-radius: 0; }
+  .ctx-item.danger { color: var(--danger); }
+  .ctx-item + .ctx-item.danger { border-top: 1px solid var(--hairline-strong); margin-top: 2px; }
+  .ctx-item:active { background: var(--surface-2); }
+  .ctx-item.active { color: var(--accent); font-weight: 620; }
+  .ctx-item.is-disabled { color: var(--text-2); opacity: 0.48; cursor: default; }
+  .ctx-item.is-disabled:active { background: transparent; }
+  .ctx-title {
+    padding: 8px 14px 7px; font-size: 12.5px; font-weight: 620; color: var(--text-3);
+    border-bottom: 0.5px solid var(--hairline);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .fld-empty {
+    text-align: center; color: var(--text-3); padding: 44px 16px; font-size: 14px;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+  .fld-empty.compact { padding: 18px 14px; }
+
+  /* Folder Management & Rename ID Pill */
+  .dlg-id-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 8px; background: var(--surface-2);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px; color: var(--text-2); align-self: flex-start;
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .fld-card-head {
+    padding: 11px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .fld-card-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; cursor: pointer; }
+  .fld-card-name { font-size: 15px; font-weight: 620; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fld-card-cnt { font-size: 12.5px; color: var(--text-3); flex-shrink: 0; }
+  .fld-card-acts { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .fld-mini-btn {
+    height: 30px; padding: 0 10px; border-radius: 8px;
+    background: var(--surface-2); color: var(--text); font-size: 12.5px; font-weight: 550;
+    transition: background-color 0.14s ease;
+  }
+  .fld-mini-btn.danger { color: var(--danger); }
+  .fld-mini-btn:active { background: var(--pressed); }
+  .fld-ch-list { border-top: 0.5px solid var(--hairline); }
+  .fld-ch-row {
+    width: 100%; padding: 9px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    text-align: left;
+  }
+  .fld-ch-row + .fld-ch-row { border-top: 0.5px solid var(--hairline); }
+  .fld-ch-row:active { background: var(--pressed); }
+  .fld-ch-info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+  .fld-ch-name { font-size: 14.5px; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fld-ch-id { font-size: 11.5px; color: var(--text-3); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .fld-check {
+    width: 20px; height: 20px; border-radius: 50%; flex-shrink: 0;
+    border: 1.5px solid var(--hairline-strong);
+    display: inline-flex; align-items: center; justify-content: center;
+    color: transparent; transition: background 0.14s, border-color 0.14s, color 0.14s;
+  }
+  .fld-check.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+
+  /* ===================== IN-PLACE FLIP LIGHTBOX & TOAST ===================== */
+  .lb-overlay {
+    position: fixed; inset: 0; z-index: 120;
+    background: rgba(0, 0, 0, 0); pointer-events: none;
+    transition: background 0.24s ease;
+  }
+  .lb-overlay.open { background: rgba(0, 0, 0, 0.96); pointer-events: auto; }
+  .lb-img {
+    position: fixed; object-fit: contain; border-radius: 10px;
+    will-change: left, top, width, height, border-radius, opacity;
+    transition: left 0.26s var(--ease-ios), top 0.26s var(--ease-ios), width 0.26s var(--ease-ios), height 0.26s var(--ease-ios), border-radius 0.26s var(--ease-ios), opacity 0.2s ease;
+    opacity: 0; pointer-events: none;
+  }
+  .lb-overlay.open .lb-img { opacity: 1; }
+  .lb-counter {
+    position: fixed; left: 50%; top: calc(var(--safe-top) + 18px); transform: translateX(-50%);
+    padding: 4px 12px; border-radius: 999px;
+    background: rgba(28, 28, 30, 0.78); color: #f5f5f7;
+    border: 0.5px solid rgba(255, 255, 255, 0.16);
+    font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+    display: none; pointer-events: none; z-index: 122;
+  }
+  .lb-overlay.open .lb-counter.show { display: inline-flex; }
+  .lb-nav {
+    position: fixed; top: 50%; transform: translateY(-50%); z-index: 122;
+    width: 40px; height: 40px; border-radius: 50%;
+    background: rgba(38, 38, 41, 0.78); color: #ffffff;
+    border: 0.5px solid rgba(255, 255, 255, 0.18);
+    display: none; align-items: center; justify-content: center;
+    transition: background-color 0.14s ease, opacity 0.14s ease;
+  }
+  .lb-nav.prev { left: 16px; }
+  .lb-nav.next { right: 16px; }
+  .lb-overlay.open .lb-nav.show { display: inline-flex; }
+  .lb-nav:disabled { opacity: 0.28; cursor: default; }
+
+  /* Desktop Web Hover & Cursor Polish (isolated from touch screens) */
+  @media (hover: hover) and (pointer: fine) {
+    .dlg-close-btn, #open-settings-btn { cursor: default; }
+    .tg-chat-row:hover { background: var(--hover); }
+    button.ios-row:hover, .fld-ch-row:hover { background: var(--hover); }
+    .tg-circle-btn:hover { background: var(--glass-btn-active); }
+    .tg-folder-tab:not(.active):hover { color: var(--text); }
+    .ch-menu-item:hover, .ctx-item:not(.is-disabled):hover { background: var(--surface-2); }
+    .tg-kb-btn:hover { background: var(--inline-active); }
+    .dlg-btn:not(.primary):not(.danger):not(.muted):hover,
+    .dlg-close-btn:hover,
+    .tok-act-btn:not(.danger):hover,
+    .fld-mini-btn:not(.danger):hover { background: var(--pressed); }
+    .tok-act-btn.danger:not(.arm):hover, .fld-mini-btn.danger:hover { background: rgba(255, 69, 58, 0.12); }
+    .icon-pick-card:not(.active):hover { background: var(--pressed); }
+    .md-pre-copy:hover { background: var(--tint); }
+    .lb-nav:not(:disabled):hover { background: rgba(58, 58, 62, 0.92); }
+  }
+
+  .toast {
+    position: fixed; left: 50%; top: calc(var(--safe-top) + 14px); z-index: 140;
+    transform: translate(-50%, -14px); opacity: 0; pointer-events: none;
+    padding: 9px 16px; border-radius: 999px;
+    background: #2c2c2e; color: #f5f5f7;
+    border: 0.5px solid rgba(255, 255, 255, 0.14);
+    font-size: 13px; font-weight: 600; box-shadow: 0 12px 28px rgba(0, 0, 0, 0.34);
+    transition: opacity 0.2s, transform 0.24s var(--ease-ios);
+    white-space: nowrap; max-width: 88vw; overflow: hidden; text-overflow: ellipsis;
+  }
+  html[data-theme="light"] .toast {
+    background: #1c1c1e; color: #ffffff; border-color: rgba(255, 255, 255, 0.08);
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+</style>
+</head>
+<body>
+<div class="ios-top-cap" aria-hidden="true"></div>
+<div class="app-shell" id="app-shell">
+  <div class="nav-viewport" id="nav-vp">
+    <!-- LEVEL 0: TG CHANNEL LIST -->
+    <div class="nav-page page-list" id="page-list">
+      <div class="tg-list-header">
+        <div class="tg-nav-row">
+          <div class="tg-nav-brand">
+            <span class="brand-mini"><img id="brand-mini-img" alt="One" /><script>document.getElementById("brand-mini-img").setAttribute("src","/icon-"+(window.__oneBootIcon||"fatpup")+"-192-v3.png");</script></span>
+            <span class="tg-nav-title">One</span>
+          </div>
+          <button class="tg-circle-btn" id="open-settings-btn" title="设置" aria-label="设置">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+          </button>
+        </div>
+        <div class="tg-search-wrap">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="tg-search-input" type="text" enterkeyhint="search" placeholder="搜索频道或通知" autocomplete="off" spellcheck="false" autocorrect="off" />
+          <button type="button" class="tg-search-clear" id="tg-search-clear" aria-label="清空搜索">✕</button>
+        </div>
+      </div>
+      <div class="tg-folder-bar" id="tg-folder-bar"></div>
+      <div class="tg-list-scroll" id="tg-list-scroll"></div>
+    </div>
+
+    <!-- LEVEL 1: TG CHAT ROOM -->
+    <div class="nav-page page-chat" id="page-chat">
+      <div class="sub-header" id="chat-header">
+        <div class="sub-header-row">
+          <button class="nav-back-btn" id="chat-back-btn" aria-label="返回"></button>
+          <div class="sub-header-center">
+            <div class="sub-header-title" id="chat-title"></div>
+            <div class="sub-header-sub" id="chat-sub" style="display:none;"></div>
+          </div>
+          <div class="sub-header-right">
+            <div id="chat-head-av"></div>
+            <div class="ch-menu-pop" id="ch-menu-pop"></div>
+          </div>
+        </div>
+      </div>
+      <div class="tg-chat-canvas" id="chat-canvas"></div>
+    </div>
+
+    <!-- LEVEL 1: NATIVE SLIDE-IN SETTINGS PAGE (Single iOS Inset Grouped Page) -->
+    <div class="nav-page page-settings" id="page-settings">
+      <div class="sub-header grouped">
+        <div class="sub-header-row">
+          <button class="nav-back-btn" id="set-back-btn">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg>
+            <span>One</span>
+          </button>
+          <div class="sub-header-center"><div class="sub-header-title">设置</div></div>
+          <div class="sub-header-right"></div>
+        </div>
+      </div>
+      <div class="sub-scroll">
+        <div>
+          <div class="ios-sec-title">通知</div>
+          <div class="ios-group">
+            <div class="ios-row">
+              <span class="ios-row-title">本机通知推送</span>
+              <div class="ios-row-right">
+                <span id="push-status-sub">未开启</span>
+                <button type="button" class="ios-switch" id="push-toggle-btn" role="switch" aria-checked="false" aria-label="本机通知推送"></button>
+              </div>
+            </div>
+            <button type="button" class="ios-row" id="send-test-btn">
+              <span class="ios-row-title">发送测试推送</span>
+              <span class="ios-row-right">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+              </span>
+            </button>
+            <button type="button" class="ios-row" id="set-mark-all-btn" style="display:none;">
+              <span class="ios-row-title">全部标为已读</span>
+              <span class="ios-row-right" id="set-unread-sub"></span>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div class="ios-sec-title">外观</div>
+          <div class="ios-group">
+            <div class="ios-row-col">
+              <span class="ios-row-title">明暗模式</span>
+              <div class="seg-ctrl" id="set-theme-seg">
+                <button type="button" data-theme="system">跟随系统</button>
+                <button type="button" data-theme="dark">深色</button>
+                <button type="button" data-theme="light">浅色</button>
+              </div>
+            </div>
+            <div class="ios-row-col">
+              <span class="ios-row-title">强调色</span>
+              <div class="swatches" id="set-pal-swatches"></div>
+            </div>
+            <div class="ios-row-col">
+              <span class="ios-row-title">长文显示</span>
+              <div class="seg-ctrl two" id="set-clamp-seg">
+                <button type="button" data-clamp="full">完整展现</button>
+                <button type="button" data-clamp="clamp">超 4 行省略</button>
+              </div>
+            </div>
+            <div class="ios-row-col">
+              <span class="ios-row-title">应用图标</span>
+              <div class="icon-picker" id="set-icon-picker">
+                <button type="button" class="icon-pick-card" data-app-icon="fatpup">
+                  <span class="icon-pick-left">
+                    <span class="icon-pick-img"><img src="/icon-fatpup-192-v3.png" alt="我家胖狗" loading="lazy" /></span>
+                    <span class="icon-pick-name">我家胖狗</span>
+                  </span>
+                  <span class="icon-pick-check"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+                </button>
+                <button type="button" class="icon-pick-card" data-app-icon="whitepup">
+                  <span class="icon-pick-left">
+                    <span class="icon-pick-img"><img src="/icon-whitepup-192-v3.png" alt="珊瑚白犬" loading="lazy" /></span>
+                    <span class="icon-pick-name">珊瑚白犬</span>
+                  </span>
+                  <span class="icon-pick-check"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="ios-sec-title">集成与账号</div>
+          <div class="ios-group">
+            <button type="button" class="ios-row" id="open-folders-btn">
+              <span class="ios-row-title">频道分组</span>
+              <span class="ios-row-right">
+                <span id="set-folders-count"></span>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg>
+              </span>
+            </button>
+            <button type="button" class="ios-row" id="open-tokens-btn">
+              <span class="ios-row-title">推送令牌</span>
+              <span class="ios-row-right">
+                <span id="set-tokens-count"></span>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg>
+              </span>
+            </button>
+            <button type="button" class="ios-row" id="open-creds-btn">
+              <span class="ios-row-title">账号与密码</span>
+              <span class="ios-row-right">
+                <span id="set-username-sub">admin</span>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div class="ios-group">
+          <button type="button" class="ios-row ios-row-danger" id="logout-ask-btn">退出登录</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- LEVEL 2A: PUSH TOKENS SUBPAGE -->
+    <div class="nav-page page-l2" id="page-tokens">
+      <div class="sub-header grouped">
+        <div class="sub-header-row">
+          <button class="nav-back-btn" id="tok-back-btn">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg>
+            <span>设置</span>
+          </button>
+          <div class="sub-header-center"><div class="sub-header-title">推送令牌</div></div>
+          <div class="sub-header-right"></div>
+        </div>
+      </div>
+      <div class="sub-scroll">
+        <div class="tok-create-row">
+          <input class="ios-input" id="tok-name-input" placeholder="输入令牌备注（选填）" maxlength="32" spellcheck="false" autocorrect="off" />
+          <button type="button" class="ios-primary-btn" id="tok-create-btn">生成</button>
+        </div>
+        <div class="ios-group" id="tok-list"></div>
+      </div>
+    </div>
+
+    <!-- LEVEL 2B: ACCOUNT & PASSWORD SUBPAGE -->
+    <div class="nav-page page-l2" id="page-creds">
+      <div class="sub-header grouped">
+        <div class="sub-header-row">
+          <button class="nav-back-btn" id="cred-back-btn">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg>
+            <span>设置</span>
+          </button>
+          <div class="sub-header-center"><div class="sub-header-title">账号与密码</div></div>
+          <div class="sub-header-right"></div>
+        </div>
+      </div>
+      <form class="sub-scroll" id="creds-form">
+        <div class="form-group">
+          <div class="form-field">
+            <label for="cred-user-input">用户名</label>
+            <input id="cred-user-input" type="text" placeholder="用户名" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="username" />
+          </div>
+          <div class="form-field">
+            <label for="cred-cur-pass">当前密码</label>
+            <input id="cred-cur-pass" type="password" placeholder="输入当前密码验证" autocomplete="current-password" />
+          </div>
+          <div class="form-field">
+            <label for="cred-new-pass">新密码</label>
+            <input id="cred-new-pass" type="password" placeholder="留空不修改（至少 4 位）" autocomplete="new-password" />
+          </div>
+        </div>
+        <div class="form-err" id="cred-err"></div>
+        <button type="submit" class="ios-primary-btn full is-idle" id="cred-save" disabled>保存修改</button>
+      </form>
+    </div>
+
+    <!-- LEVEL 2C: CUSTOM FOLDERS SUBPAGE -->
+    <div class="nav-page page-l2" id="page-folders">
+      <div class="sub-header grouped">
+        <div class="sub-header-row">
+          <button class="nav-back-btn" id="fld-back-btn">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg>
+            <span id="fld-back-label">设置</span>
+          </button>
+          <div class="sub-header-center"><div class="sub-header-title">频道分组</div></div>
+          <div class="sub-header-right"></div>
+        </div>
+      </div>
+      <div class="sub-scroll">
+        <div class="tok-create-row">
+          <input class="ios-input" id="fld-name-input" placeholder="输入分组名" maxlength="16" spellcheck="false" autocorrect="off" />
+          <button type="button" class="ios-primary-btn is-idle" id="fld-create-btn">新建</button>
+        </div>
+        <div id="fld-list" style="display:flex;flex-direction:column;gap:11px;"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- FULL-SCREEN NATIVE LOGIN GATE -->
+<div class="auth-gate" id="auth-gate">
+  <form class="auth-inner" id="auth-form">
+    <div class="auth-hero">
+      <div class="auth-logo"><img id="auth-logo-img" alt="One" /><script>document.getElementById("auth-logo-img").setAttribute("src","/icon-"+(window.__oneBootIcon||"fatpup")+"-192-v3.png");</script></div>
+      <div class="auth-title">One</div>
+    </div>
+    <div class="form-group">
+      <div class="form-field">
+        <label for="auth-user-input">用户名</label>
+        <input id="auth-user-input" type="text" placeholder="admin" value="admin" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" />
+      </div>
+      <div class="form-field">
+        <label for="auth-pass-input">密码</label>
+        <input id="auth-pass-input" type="password" placeholder="输入密码" autocomplete="current-password" />
+      </div>
+    </div>
+    <div class="auth-persist-row">
+      <div class="auth-persist-lbl">保持登录</div>
+      <div class="seg-ctrl four" id="auth-persist-seg">
+        <button type="button" data-persist="permanent" class="active">永久</button>
+        <button type="button" data-persist="30d">30 天</button>
+        <button type="button" data-persist="7d">7 天</button>
+        <button type="button" data-persist="session">仅本次</button>
+      </div>
+    </div>
+    <div class="form-err" id="auth-err"></div>
+    <button type="submit" class="ios-primary-btn full" id="auth-submit-btn">登录</button>
+  </form>
+</div>
+
+<!-- MASKLESS CENTERED CHANNEL AVATAR DIALOG -->
+<div class="dialog-layer" id="avatar-dlg" inert>
+  <div class="dialog-card">
+    <div class="dialog-head">
+      <span id="av-dlg-title">设置频道头像</span>
+      <button type="button" class="dlg-close-btn" id="av-dlg-x" aria-label="关闭"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+    </div>
+    <div class="dialog-body">
+      <div style="display:flex;align-items:center;gap:14px;">
+        <div id="av-dlg-preview"></div>
+        <div style="flex:1;display:flex;gap:8px;">
+          <label class="dlg-btn" style="flex:1;cursor:pointer;height:36px;font-size:13px;">
+            本地传图<input type="file" id="av-file-input" accept="image/*" style="display:none;" />
+          </label>
+          <button type="button" class="dlg-btn" id="av-reset-btn" style="flex:1;height:36px;font-size:13px;">恢复默认</button>
+        </div>
+      </div>
+      <input class="dlg-input" id="av-url-input" placeholder="图片链接（留空使用默认渐变）" spellcheck="false" autocorrect="off" autocapitalize="none" />
+      <div class="swatches compact" id="av-swatches"></div>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="dlg-btn" id="av-cancel-btn">取消</button>
+      <button type="button" class="dlg-btn primary" id="av-save-btn">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- MASKLESS CENTERED MESSAGE CONTEXT MENU (Long-Press / Right-Click) -->
+<div class="dialog-layer" id="msg-ctx-dlg" inert>
+  <div class="ctx-card">
+    <button type="button" class="ctx-item" id="ctx-copy-btn">
+      <span>复制文本</span>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+    </button>
+    <button type="button" class="ctx-item danger" id="ctx-del-btn">
+      <span>删除此条</span>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+    </button>
+  </div>
+</div>
+
+<!-- MASKLESS CENTERED CONFIRM DIALOG -->
+<div class="dialog-layer" id="confirm-dlg" role="dialog" aria-modal="true" aria-labelledby="confirm-dlg-title" inert>
+  <div class="dialog-card" style="max-width:308px;">
+    <div class="dialog-head"><span id="confirm-dlg-title">确认操作</span></div>
+    <div class="dialog-body" id="confirm-dlg-body" style="padding-top:0;color:var(--text-2);font-size:14px;line-height:1.5;"></div>
+    <div class="dialog-foot">
+      <button type="button" class="dlg-btn" id="confirm-cancel-btn">取消</button>
+      <button type="button" class="dlg-btn danger" id="confirm-ok-btn">确认</button>
+    </div>
+  </div>
+</div>
+
+<!-- MASKLESS CENTERED CHANNEL RENAME DIALOG -->
+<div class="dialog-layer" id="rename-dlg" inert>
+  <div class="dialog-card" style="max-width:316px;">
+    <div class="dialog-head">
+      <span id="rename-dlg-title">重命名频道</span>
+      <button type="button" class="dlg-close-btn" id="rename-dlg-x" aria-label="关闭"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+    </div>
+    <div class="dialog-body">
+      <div class="dlg-id-pill" id="rename-id-pill"></div>
+      <input class="dlg-input" id="rename-input" placeholder="备注名称（留空恢复原 ID）" maxlength="32" enterkeyhint="done" spellcheck="false" autocorrect="off" />
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="dlg-btn" id="rename-cancel-btn">取消</button>
+      <button type="button" class="dlg-btn primary" id="rename-save-btn">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- MASKLESS CENTERED FOLDER PICKER & ACTIVE FOLDER ACTION MENU -->
+<div class="dialog-layer" id="folder-ctx-dlg" inert>
+  <div class="ctx-card" id="folder-ctx-card"></div>
+</div>
+
+<!-- IN-PLACE FLIP LIGHTBOX & TOAST -->
+<div class="lb-overlay" id="lightbox">
+  <img class="lb-img" id="lb-img" alt="" />
+  <div class="lb-counter" id="lb-counter"></div>
+  <button type="button" class="lb-nav prev" id="lb-prev" aria-label="上一张"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg></button>
+  <button type="button" class="lb-nav next" id="lb-next" aria-label="下一张"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg></button>
+</div>
+<div class="toast" id="toast"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>
