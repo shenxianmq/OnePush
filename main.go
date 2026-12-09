@@ -378,10 +378,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	tok := s.extractSessionToken(r)
 	if tok != "" {
-		if err := s.store.RevokeSession(tok); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-			return
-		}
+		_ = s.store.RevokeSession(tok)
 	}
 	clearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -1122,9 +1119,6 @@ func main() {
 	}
 
 	httpServer := newHTTPServer(addr, srvHandler)
-	baseCtx, baseCancel := context.WithCancel(context.Background())
-	defer baseCancel()
-	httpServer.BaseContext = func(net.Listener) context.Context { return baseCtx }
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -1139,15 +1133,5 @@ func main() {
 	<-ctx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		log.Printf("http server shutdown error: %v", err)
-		baseCancel()
-		_ = httpServer.Close()
-	}
-	drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer drainCancel()
-	sender.Close(drainCtx)
-	if err := store.Close(); err != nil {
-		log.Printf("flush state on shutdown failed: %v", err)
-	}
+	_ = httpServer.Shutdown(shutdownCtx)
 }

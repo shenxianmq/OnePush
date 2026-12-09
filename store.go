@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,10 +15,7 @@ import (
 	webpush "github.com/SherClockHolmes/webpush-go"
 )
 
-const (
-	maxStoredMessages    = 200
-	defaultFlushInterval = 200 * time.Millisecond
-)
+const maxStoredMessages = 200
 
 type DeviceSubscription struct {
 	Endpoint  string    `json:"endpoint"`
@@ -91,28 +87,12 @@ type Store struct {
 	tokenOverride         string
 	state                 persistedState
 	afterAuthSnapshotHook func() // test-only hook invoked after snapshotting auth credentials
-
-	lastUsedMu sync.Mutex
-	lastUsed   map[string]int64 // PushToken.ID -> unix nano
-
-	persistMu      sync.Mutex
-	flushMu        sync.Mutex
-	flushInterval  time.Duration
-	flushTimer     *time.Timer
-	flushScheduled bool
-	flushRunning   bool
-	dirtyGen       uint64
-	flushedGen     uint64
-	closed         bool
-	flushWG        sync.WaitGroup
 }
 
 func LoadOrCreateStore(path string, tokenOverride string) (*Store, bool, error) {
 	s := &Store{
 		path:          path,
 		tokenOverride: strings.TrimSpace(tokenOverride),
-		lastUsed:      make(map[string]int64),
-		flushInterval: defaultFlushInterval,
 	}
 
 	raw, err := os.ReadFile(path)
@@ -144,7 +124,7 @@ func LoadOrCreateStore(path string, tokenOverride string) (*Store, bool, error) 
 		if _, err := s.ensureAuthInitializedLocked(); err != nil {
 			return nil, false, err
 		}
-		if err := s.SaveNow(); err != nil {
+		if err := s.saveLocked(); err != nil {
 			return nil, false, err
 		}
 		return s, true, nil
@@ -175,7 +155,7 @@ func LoadOrCreateStore(path string, tokenOverride string) (*Store, bool, error) 
 	if dirty, err := s.ensureAuthInitializedLocked(); err != nil {
 		return nil, false, err
 	} else if dirty {
-		if err := s.SaveNow(); err != nil {
+		if err := s.saveLocked(); err != nil {
 			return nil, false, err
 		}
 	}
@@ -207,6 +187,8 @@ func (s *Store) UpsertSubscription(sub DeviceSubscription) (int, error) {
 	sub.UpdatedAt = time.Now().UTC()
 
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	replaced := false
 	for i := range s.state.Subscriptions {
 		if s.state.Subscriptions[i].Endpoint == sub.Endpoint {
@@ -218,13 +200,10 @@ func (s *Store) UpsertSubscription(sub DeviceSubscription) (int, error) {
 	if !replaced {
 		s.state.Subscriptions = append(s.state.Subscriptions, sub)
 	}
-	count := len(s.state.Subscriptions)
-	s.mu.Unlock()
-
-	if err := s.SaveNow(); err != nil {
+	if err := s.saveLocked(); err != nil {
 		return 0, err
 	}
-	return count, nil
+	return len(s.state.Subscriptions), nil
 }
 
 func (s *Store) RemoveSubscription(endpoint string) (bool, error) {
@@ -234,6 +213,8 @@ func (s *Store) RemoveSubscription(endpoint string) (bool, error) {
 	}
 
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	filtered := s.state.Subscriptions[:0]
 	removed := false
 	for _, sub := range s.state.Subscriptions {
@@ -244,61 +225,10 @@ func (s *Store) RemoveSubscription(endpoint string) (bool, error) {
 		filtered = append(filtered, sub)
 	}
 	if !removed {
-		s.mu.Unlock()
 		return false, nil
 	}
 	s.state.Subscriptions = filtered
-	s.mu.Unlock()
-
-	if err := s.SaveNow(); err != nil {
-		return true, err
-	}
-	return true, nil
-}
-
-func (s *Store) HasMatchingSubscription(target DeviceSubscription) bool {
-	ep := strings.TrimSpace(target.Endpoint)
-	p256 := strings.TrimSpace(target.P256dh)
-	auth := strings.TrimSpace(target.Auth)
-	if ep == "" {
-		return false
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, sub := range s.state.Subscriptions {
-		if sub.Endpoint == ep && sub.P256dh == p256 && sub.Auth == auth {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *Store) RemoveSubscriptionIfMatch(target DeviceSubscription) (bool, error) {
-	ep := strings.TrimSpace(target.Endpoint)
-	p256 := strings.TrimSpace(target.P256dh)
-	auth := strings.TrimSpace(target.Auth)
-	if ep == "" {
-		return false, nil
-	}
-
-	s.mu.Lock()
-	filtered := s.state.Subscriptions[:0]
-	removed := false
-	for _, sub := range s.state.Subscriptions {
-		if sub.Endpoint == ep && sub.P256dh == p256 && sub.Auth == auth {
-			removed = true
-			continue
-		}
-		filtered = append(filtered, sub)
-	}
-	if !removed {
-		s.mu.Unlock()
-		return false, nil
-	}
-	s.state.Subscriptions = filtered
-	s.mu.Unlock()
-
-	if err := s.SaveNow(); err != nil {
+	if err := s.saveLocked(); err != nil {
 		return true, err
 	}
 	return true, nil
@@ -448,19 +378,23 @@ func (s *Store) AddMessage(in NewMessageInput) (PushMessage, error) {
 	}
 
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	s.state.Messages = append([]PushMessage{msg}, s.state.Messages...)
 	if len(s.state.Messages) > maxStoredMessages {
 		s.state.Messages = s.state.Messages[:maxStoredMessages]
 	}
-	s.mu.Unlock()
-
-	s.markDirty()
+	if err := s.saveLocked(); err != nil {
+		return PushMessage{}, err
+	}
 	return msg, nil
 }
 
 func (s *Store) SetChannelMute(channel string, durationHours int) (map[string]int64, error) {
 	key := normalizeChannelKey(channel)
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if s.state.MutedChannels == nil {
 		s.state.MutedChannels = map[string]int64{}
 	}
@@ -471,44 +405,30 @@ func (s *Store) SetChannelMute(channel string, durationHours int) (map[string]in
 	} else {
 		s.state.MutedChannels[key] = time.Now().Add(time.Duration(durationHours) * time.Hour).Unix()
 	}
-	active := s.activeMutedLocked()
-	s.mu.Unlock()
-
-	if err := s.SaveNow(); err != nil {
+	if err := s.saveLocked(); err != nil {
 		return nil, err
 	}
-	return active, nil
+	return s.activeMutedLocked(), nil
 }
 
 func (s *Store) IsChannelMuted(channel string) bool {
 	key := normalizeChannelKey(channel)
-	now := time.Now().Unix()
-
-	s.mu.RLock()
-	until, ok := s.state.MutedChannels[key]
-	s.mu.RUnlock()
-	if !ok {
-		return false
-	}
-	if until == 0 || now < until {
-		return true
-	}
-
-	// Expired mute: upgrade to write lock, re-check, and clean up lazily.
 	s.mu.Lock()
-	until, ok = s.state.MutedChannels[key]
+	defer s.mu.Unlock()
+
+	until, ok := s.state.MutedChannels[key]
 	if !ok {
-		s.mu.Unlock()
 		return false
 	}
-	if until == 0 || now < until {
-		s.mu.Unlock()
+	if until == 0 {
 		return true
 	}
+	if time.Now().Unix() < until {
+		return true
+	}
+	// Expired mute: clean up cleanly.
 	delete(s.state.MutedChannels, key)
-	s.mu.Unlock()
-
-	s.markDirty()
+	_ = s.saveLocked()
 	return false
 }
 
@@ -600,20 +520,18 @@ func (s *Store) CreateFolder(name string) ([]string, error) {
 		return nil, errors.New("分组名称最多 16 个字")
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, f := range s.state.Folders {
 		if f == name {
-			s.mu.Unlock()
 			return nil, errors.New("该分组已存在")
 		}
 	}
 	s.state.Folders = append(s.state.Folders, name)
-	out := make([]string, len(s.state.Folders))
-	copy(out, s.state.Folders)
-	s.mu.Unlock()
-
-	if err := s.SaveNow(); err != nil {
+	if err := s.saveLocked(); err != nil {
 		return nil, err
 	}
+	out := make([]string, len(s.state.Folders))
+	copy(out, s.state.Folders)
 	return out, nil
 }
 
@@ -627,17 +545,16 @@ func (s *Store) RenameFolder(oldName, newName string) ([]string, map[string]Chan
 		return nil, nil, errors.New("分组名称最多 16 个字")
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	idx := -1
 	for i, f := range s.state.Folders {
 		if f == oldName {
 			idx = i
 		} else if f == newName {
-			s.mu.Unlock()
 			return nil, nil, errors.New("目标分组名已存在")
 		}
 	}
 	if idx < 0 {
-		s.mu.Unlock()
 		return nil, nil, errors.New("原分组不存在")
 	}
 	s.state.Folders[idx] = newName
@@ -647,20 +564,18 @@ func (s *Store) RenameFolder(oldName, newName string) ([]string, map[string]Chan
 			s.state.ChannelMeta[chKey] = cfg
 		}
 	}
-	folders := make([]string, len(s.state.Folders))
-	copy(folders, s.state.Folders)
-	meta := s.copyChannelMetaLocked()
-	s.mu.Unlock()
-
-	if err := s.SaveNow(); err != nil {
+	if err := s.saveLocked(); err != nil {
 		return nil, nil, err
 	}
-	return folders, meta, nil
+	folders := make([]string, len(s.state.Folders))
+	copy(folders, s.state.Folders)
+	return folders, s.copyChannelMetaLocked(), nil
 }
 
 func (s *Store) DeleteFolder(name string) ([]string, map[string]ChannelConfig, error) {
 	name = strings.TrimSpace(name)
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	kept := make([]string, 0, len(s.state.Folders))
 	for _, f := range s.state.Folders {
 		if f != name {
@@ -678,15 +593,12 @@ func (s *Store) DeleteFolder(name string) ([]string, map[string]ChannelConfig, e
 			}
 		}
 	}
-	folders := make([]string, len(s.state.Folders))
-	copy(folders, s.state.Folders)
-	meta := s.copyChannelMetaLocked()
-	s.mu.Unlock()
-
-	if err := s.SaveNow(); err != nil {
+	if err := s.saveLocked(); err != nil {
 		return nil, nil, err
 	}
-	return folders, meta, nil
+	folders := make([]string, len(s.state.Folders))
+	copy(folders, s.state.Folders)
+	return folders, s.copyChannelMetaLocked(), nil
 }
 
 func (s *Store) GetChannelConfigs() map[string]ChannelConfig {
@@ -698,6 +610,8 @@ func (s *Store) GetChannelConfigs() map[string]ChannelConfig {
 func (s *Store) UpdateChannelConfig(channel string, patch ChannelConfigPatch) (map[string]ChannelConfig, error) {
 	key := normalizeChannelKey(channel)
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if s.state.ChannelMeta == nil {
 		s.state.ChannelMeta = map[string]ChannelConfig{}
 	}
@@ -748,13 +662,10 @@ func (s *Store) UpdateChannelConfig(channel string, patch ChannelConfigPatch) (m
 	} else {
 		s.state.ChannelMeta[key] = cur
 	}
-	meta := s.copyChannelMetaLocked()
-	s.mu.Unlock()
-
-	if err := s.SaveNow(); err != nil {
+	if err := s.saveLocked(); err != nil {
 		return nil, err
 	}
-	return meta, nil
+	return s.copyChannelMetaLocked(), nil
 }
 
 func (s *Store) ResolveAvatarURL(msg PushMessage) string {
@@ -785,6 +696,8 @@ func (s *Store) activeMutedLocked() map[string]int64 {
 func (s *Store) MarkChannelRead(channel string) (int, error) {
 	target := strings.TrimSpace(channel)
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	changed := 0
 	for i := range s.state.Messages {
 		if s.state.Messages[i].Read {
@@ -795,11 +708,10 @@ func (s *Store) MarkChannelRead(channel string) (int, error) {
 			changed++
 		}
 	}
-	s.mu.Unlock()
 	if changed == 0 {
 		return 0, nil
 	}
-	return changed, s.SaveNow()
+	return changed, s.saveLocked()
 }
 
 func (s *Store) MarkMessageRead(id string) (bool, error) {
@@ -808,23 +720,18 @@ func (s *Store) MarkMessageRead(id string) (bool, error) {
 		return false, nil
 	}
 	s.mu.Lock()
-	changed := false
+	defer s.mu.Unlock()
+
 	for i := range s.state.Messages {
 		if s.state.Messages[i].ID == id {
 			if s.state.Messages[i].Read {
-				s.mu.Unlock()
 				return false, nil
 			}
 			s.state.Messages[i].Read = true
-			changed = true
-			break
+			return true, s.saveLocked()
 		}
 	}
-	s.mu.Unlock()
-	if !changed {
-		return false, nil
-	}
-	return true, s.SaveNow()
+	return false, nil
 }
 
 func (s *Store) ListMessages() []PushMessage {
@@ -841,6 +748,8 @@ func (s *Store) DeleteMessage(id string) (bool, error) {
 		return false, nil
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	filtered := s.state.Messages[:0]
 	removed := false
 	for _, m := range s.state.Messages {
@@ -851,24 +760,24 @@ func (s *Store) DeleteMessage(id string) (bool, error) {
 		filtered = append(filtered, m)
 	}
 	if !removed {
-		s.mu.Unlock()
 		return false, nil
 	}
 	s.state.Messages = filtered
-	s.mu.Unlock()
-	return true, s.SaveNow()
+	return true, s.saveLocked()
 }
 
 func (s *Store) ClearMessages() error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.state.Messages = []PushMessage{}
-	s.mu.Unlock()
-	return s.SaveNow()
+	return s.saveLocked()
 }
 
 func (s *Store) ClearChannelMessages(channel string) (int, error) {
 	key := normalizeChannelKey(channel)
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	filtered := make([]PushMessage, 0, len(s.state.Messages))
 	removed := 0
 	for _, m := range s.state.Messages {
@@ -879,183 +788,21 @@ func (s *Store) ClearChannelMessages(channel string) (int, error) {
 		filtered = append(filtered, m)
 	}
 	if removed == 0 {
-		s.mu.Unlock()
 		return 0, nil
 	}
 	s.state.Messages = filtered
-	s.mu.Unlock()
-	return removed, s.SaveNow()
+	return removed, s.saveLocked()
 }
 
-func (s *Store) scheduleFlushLocked() {
-	if s.closed || s.flushScheduled || s.flushRunning {
-		return
-	}
-	interval := s.flushInterval
-	if interval <= 0 {
-		interval = defaultFlushInterval
-	}
-	s.flushScheduled = true
-	s.flushWG.Add(1)
-	s.flushTimer = time.AfterFunc(interval, func() {
-		defer s.flushWG.Done()
-		_ = s.flushDirty()
-	})
-}
-
-func (s *Store) markDirty() {
-	s.flushMu.Lock()
-	s.dirtyGen++
-	s.scheduleFlushLocked()
-	s.flushMu.Unlock()
-}
-
-func (s *Store) flushDirty() error {
-	s.flushMu.Lock()
-	s.flushTimer = nil
-	s.flushScheduled = false
-	if s.dirtyGen <= s.flushedGen || s.flushRunning {
-		s.flushMu.Unlock()
-		return nil
-	}
-	s.flushRunning = true
-	s.flushMu.Unlock()
-
-	err := s.persistSnapshot()
-
-	s.flushMu.Lock()
-	s.flushRunning = false
-	if err != nil {
-		log.Printf("async state flush failed: %v", err)
-	}
-	if !s.closed && s.dirtyGen > s.flushedGen {
-		s.scheduleFlushLocked()
-	}
-	s.flushMu.Unlock()
-	return err
-}
-
-// SaveNow synchronously persists the current state snapshot to disk.
-// Used for low-frequency security-critical writes (auth, sessions, push token management).
-func (s *Store) SaveNow() error {
-	s.flushMu.Lock()
-	s.dirtyGen++
-	s.flushMu.Unlock()
-	return s.persistSnapshot()
-}
-
-// Flush cancels any pending coalesced timer, waits for in-flight background flushes,
-// and synchronously writes any remaining dirty state to disk.
-func (s *Store) Flush() error {
-	s.flushMu.Lock()
-	if s.flushTimer != nil {
-		if s.flushTimer.Stop() {
-			s.flushScheduled = false
-			s.flushWG.Done()
-		}
-		s.flushTimer = nil
-	}
-	s.flushMu.Unlock()
-
-	s.flushWG.Wait()
-
-	s.flushMu.Lock()
-	needsFlush := s.dirtyGen > s.flushedGen
-	s.flushMu.Unlock()
-	if !needsFlush {
-		return nil
-	}
-	return s.persistSnapshot()
-}
-
-// Close marks the store closed (preventing new background flush timers) and flushes all dirty state.
-func (s *Store) Close() error {
-	s.flushMu.Lock()
-	s.closed = true
-	if s.flushTimer != nil {
-		if s.flushTimer.Stop() {
-			s.flushScheduled = false
-			s.flushWG.Done()
-		}
-		s.flushTimer = nil
-	}
-	s.flushMu.Unlock()
-
-	s.flushWG.Wait()
-
-	s.flushMu.Lock()
-	needsFlush := s.dirtyGen > s.flushedGen
-	s.flushMu.Unlock()
-	if !needsFlush {
-		return nil
-	}
-	return s.persistSnapshot()
-}
-
-func (s *Store) encodeSnapshot() ([]byte, uint64, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	s.flushMu.Lock()
-	gen := s.dirtyGen
-	s.flushMu.Unlock()
-
-	snapshot := s.state
-	if len(s.state.PushTokens) > 0 {
-		tokens := make([]PushToken, len(s.state.PushTokens))
-		copy(tokens, s.state.PushTokens)
-		s.lastUsedMu.Lock()
-		for i := range tokens {
-			if ts, ok := s.lastUsed[tokens[i].ID]; ok && ts > 0 {
-				if tokens[i].LastUsedAt == nil || ts > tokens[i].LastUsedAt.UnixNano() {
-					t := time.Unix(0, ts).UTC()
-					tokens[i].LastUsedAt = &t
-				}
-			}
-		}
-		s.lastUsedMu.Unlock()
-		snapshot.PushTokens = tokens
-	}
-
-	encoded, err := json.MarshalIndent(snapshot, "", "  ")
-	if err != nil {
-		return nil, 0, fmt.Errorf("encode state: %w", err)
-	}
-	encoded = append(encoded, '\n')
-	return encoded, gen, nil
-}
-
-func (s *Store) persistSnapshot() error {
-	s.persistMu.Lock()
-	defer s.persistMu.Unlock()
-
-	s.flushMu.Lock()
-	if s.flushedGen >= s.dirtyGen {
-		s.flushMu.Unlock()
-		return nil
-	}
-	s.flushMu.Unlock()
-
-	encoded, gen, err := s.encodeSnapshot()
-	if err != nil {
-		return err
-	}
-	if err := s.writeStateFile(encoded); err != nil {
-		return err
-	}
-
-	s.flushMu.Lock()
-	if gen > s.flushedGen {
-		s.flushedGen = gen
-	}
-	s.flushMu.Unlock()
-	return nil
-}
-
-func (s *Store) writeStateFile(encoded []byte) error {
+func (s *Store) saveLocked() error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return fmt.Errorf("create state dir: %w", err)
 	}
+	encoded, err := json.MarshalIndent(s.state, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode state: %w", err)
+	}
+	encoded = append(encoded, '\n')
 
 	tmpPath := s.path + ".tmp"
 	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
