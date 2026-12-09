@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -233,6 +234,27 @@ func (s *Store) RemoveSubscription(endpoint string) (bool, error) {
 	return true, nil
 }
 
+// RemoveSubscriptionsIfMatch 仅清理 endpoint 与公钥/auth 密钥完全一致的订阅
+func (s *Store) RemoveSubscriptionsIfMatch(targets []DeviceSubscription) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := append([]DeviceSubscription(nil), s.state.Subscriptions...)
+	kept := slices.DeleteFunc(append([]DeviceSubscription(nil), prev...), func(sub DeviceSubscription) bool {
+		return slices.ContainsFunc(targets, func(t DeviceSubscription) bool {
+			return sub.Endpoint == t.Endpoint && sub.P256dh == t.P256dh && sub.Auth == t.Auth
+		})
+	})
+	if len(kept) == len(prev) {
+		return 0, nil
+	}
+	s.state.Subscriptions = kept
+	if err := s.saveLocked(); err != nil {
+		s.state.Subscriptions = prev
+		return 0, err
+	}
+	return len(prev) - len(kept), nil
+}
+
 func (s *Store) ListSubscriptions() []DeviceSubscription {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -379,11 +401,13 @@ func (s *Store) AddMessage(in NewMessageInput) (PushMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	prev := append([]PushMessage(nil), s.state.Messages...)
 	s.state.Messages = append([]PushMessage{msg}, s.state.Messages...)
 	if len(s.state.Messages) > maxStoredMessages {
 		s.state.Messages = s.state.Messages[:maxStoredMessages]
 	}
 	if err := s.saveLocked(); err != nil {
+		s.state.Messages = prev
 		return PushMessage{}, err
 	}
 	return msg, nil

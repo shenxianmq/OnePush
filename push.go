@@ -228,7 +228,7 @@ func (p *PushSender) Broadcast(ctx context.Context, msg PushMessage) PushDeliver
 		mu      sync.Mutex
 		wg      sync.WaitGroup
 		sem     = make(chan struct{}, 8)
-		expired []string
+		expired []DeviceSubscription
 	)
 
 	for _, sub := range subs {
@@ -277,7 +277,7 @@ func (p *PushSender) Broadcast(ctx context.Context, msg PushMessage) PushDeliver
 			mu.Lock()
 			res.Failed++
 			if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
-				expired = append(expired, sub.Endpoint)
+				expired = append(expired, sub)
 			}
 			detail := strings.TrimSpace(string(bodyBytes))
 			if detail != "" {
@@ -290,9 +290,9 @@ func (p *PushSender) Broadcast(ctx context.Context, msg PushMessage) PushDeliver
 	}
 	wg.Wait()
 
-	for _, ep := range expired {
-		if removed, _ := p.store.RemoveSubscription(ep); removed {
-			res.Removed++
+	if len(expired) > 0 {
+		if removed, _ := p.store.RemoveSubscriptionsIfMatch(expired); removed > 0 {
+			res.Removed = removed
 		}
 	}
 	return res

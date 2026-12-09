@@ -2986,7 +2986,12 @@
     openDialogLayer($("confirm-dlg"));
   }
   async function performLogout() {
-    try { await api("/api/auth/logout", { method: "POST", skipAuthRedirect: true }); } catch {}
+    try {
+      await api("/api/auth/logout", { method: "POST", skipAuthRedirect: true });
+    } catch (err) {
+      showToast(err?.message || "退出登录失败，请稍后重试");
+      return;
+    }
     state.authReady = false;
     state.sessionToken = "";
     state.messages = [];

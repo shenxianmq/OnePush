@@ -9,12 +9,15 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -24,10 +27,12 @@ import (
 var webAssets embed.FS
 
 type Server struct {
-	store    *Store
-	sender   *PushSender
-	mediaDir string
-	mux      *http.ServeMux
+	store          *Store
+	sender         *PushSender
+	mediaDir       string
+	mux            *http.ServeMux
+	trustedProxies []netip.Prefix
+	loginLimiter   *loginRateLimiter
 }
 
 func NewServer(store *Store, sender *PushSender) (*Server, error) {
@@ -38,10 +43,12 @@ func NewServer(store *Store, sender *PushSender) (*Server, error) {
 
 	mediaDir := filepath.Join(filepath.Dir(store.path), "media")
 	s := &Server{
-		store:    store,
-		sender:   sender,
-		mediaDir: mediaDir,
-		mux:      http.NewServeMux(),
+		store:          store,
+		sender:         sender,
+		mediaDir:       mediaDir,
+		mux:            http.NewServeMux(),
+		trustedProxies: parseTrustedProxies(os.Getenv("TRUSTED_PROXIES")),
+		loginLimiter:   &loginRateLimiter{maxFails: 5, window: 5 * time.Minute, entries: make(map[string]loginWindow)},
 	}
 
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -225,6 +232,61 @@ func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func parseTrustedProxies(raw string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, p := range strings.Split(raw, ",") {
+		p = strings.TrimSpace(p)
+		if pfx, err := netip.ParsePrefix(p); err == nil {
+			out = append(out, pfx.Masked())
+		} else if a, err := netip.ParseAddr(p); err == nil {
+			a = a.Unmap()
+			out = append(out, netip.PrefixFrom(a, a.BitLen()))
+		}
+	}
+	return out
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	trusted := func(a netip.Addr) bool {
+		for _, p := range s.trustedProxies {
+			if p.Contains(a) {
+				return true
+			}
+		}
+		return false
+	}
+	host := r.RemoteAddr
+	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		host = h
+	}
+	peer, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return strings.TrimSpace(host)
+	}
+	peer = peer.Unmap()
+	if !trusted(peer) {
+		return peer.String()
+	}
+	var fallback netip.Addr
+	parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if a, err := netip.ParseAddr(strings.TrimSpace(parts[i])); err == nil {
+			a = a.Unmap()
+			fallback = a
+			if !trusted(a) {
+				return a.String()
+			}
+		}
+	}
+	if fallback.IsValid() {
+		return fallback.String()
+	}
+	if a, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("X-Real-IP"))); err == nil {
+		return a.Unmap().String()
+	}
+	return peer.String()
+}
+
 func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string `json:"username"`
@@ -232,14 +294,36 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		Persist  string `json:"persist"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		var maxErr *http.MaxBytesError
+		status, msg := http.StatusBadRequest, "invalid json"
+		if errors.As(err, &maxErr) {
+			status, msg = http.StatusRequestEntityTooLarge, "request body too large"
+		}
+		writeJSON(w, status, map[string]any{"error": msg})
 		return
 	}
+	ip, now := s.clientIP(r), time.Now()
+	if ok, retryAfter := s.loginLimiter.reserve(ip, now); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(retryAfter.Seconds()))))
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "登录尝试过于频繁，请稍后再试"})
+		return
+	}
+	outcome := loginReleased
+	defer func() { s.loginLimiter.finish(ip, time.Now(), outcome) }()
 	sess, err := s.store.Authenticate(req.Username, req.Password, req.Persist, r.UserAgent())
 	if err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error()})
+		switch {
+		case errors.Is(err, errInvalidCredentials):
+			outcome = loginFailed
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error()})
+		case errors.Is(err, errCredentialsChanged):
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		default:
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "登录状态保存失败，请稍后重试"})
+		}
 		return
 	}
+	outcome = loginSucceeded
 	setSessionCookie(w, r, sess)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
@@ -253,7 +337,10 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	tok := s.extractSessionToken(r)
 	if tok != "" {
-		_ = s.store.RevokeSession(tok)
+		if err := s.store.RevokeSession(tok); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "退出登录保存失败，请稍后重试"})
+			return
+		}
 	}
 	clearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -981,6 +1068,7 @@ func main() {
 		Addr:              addr,
 		Handler:           srvHandler,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}

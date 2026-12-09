@@ -7,8 +7,16 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
+)
+
+var (
+	authKDFSem            = make(chan struct{}, min(4, max(2, runtime.NumCPU())))
+	errInvalidCredentials = errors.New("用户名或密码错误")
+	errCredentialsChanged = errors.New("凭据已变更，请重试")
 )
 
 const (
@@ -134,18 +142,34 @@ func (s *Store) AuthUsername() string {
 	return s.state.Auth.Username
 }
 
+func (s *Store) snapshotAuth() (AuthAccount, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.state.Auth == nil {
+		return AuthAccount{}, false
+	}
+	return *s.state.Auth, true
+}
+
+func (s *Store) authMatchesLocked(snap AuthAccount) bool {
+	return s.state.Auth != nil &&
+		s.state.Auth.Username == snap.Username &&
+		s.state.Auth.PasswordSalt == snap.PasswordSalt &&
+		s.state.Auth.PasswordHash == snap.PasswordHash
+}
+
 func (s *Store) Authenticate(username, password, persist, userAgent string) (AuthSession, error) {
 	u := strings.TrimSpace(username)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.state.Auth == nil {
+	snap, ok := s.snapshotAuth()
+	if !ok {
 		return AuthSession{}, errors.New("auth not initialized")
 	}
-	userMatch := subtle.ConstantTimeCompare([]byte(u), []byte(s.state.Auth.Username)) == 1
-	passMatch := verifyPassword(password, s.state.Auth.PasswordSalt, s.state.Auth.PasswordHash)
-	if !userMatch || !passMatch {
-		return AuthSession{}, errors.New("用户名或密码错误")
+	authKDFSem <- struct{}{}
+	matched := subtle.ConstantTimeCompare([]byte(u), []byte(snap.Username)) == 1 &&
+		verifyPassword(password, snap.PasswordSalt, snap.PasswordHash)
+	<-authKDFSem
+	if !matched {
+		return AuthSession{}, errInvalidCredentials
 	}
 
 	tok, err := randomHex(24)
@@ -156,34 +180,32 @@ func (s *Store) Authenticate(username, password, persist, userAgent string) (Aut
 	var expiresAt int64
 	switch strings.ToLower(strings.TrimSpace(persist)) {
 	case "7d":
-		persist = "7d"
-		expiresAt = now.Add(7 * 24 * time.Hour).Unix()
+		persist, expiresAt = "7d", now.Add(7*24*time.Hour).Unix()
 	case "30d":
-		persist = "30d"
-		expiresAt = now.Add(30 * 24 * time.Hour).Unix()
+		persist, expiresAt = "30d", now.Add(30*24*time.Hour).Unix()
 	case "session":
-		persist = "session"
-		expiresAt = now.Add(24 * time.Hour).Unix()
+		persist, expiresAt = "session", now.Add(24*time.Hour).Unix()
 	default:
-		persist = "permanent"
-		expiresAt = 0
+		persist, expiresAt = "permanent", 0
 	}
-
 	sess := AuthSession{
-		Token:     tok,
-		Username:  s.state.Auth.Username,
-		Persist:   persist,
-		ExpiresAt: expiresAt,
-		CreatedAt: now,
-		UserAgent: strings.TrimSpace(userAgent),
+		Token: tok, Username: snap.Username, Persist: persist,
+		ExpiresAt: expiresAt, CreatedAt: now, UserAgent: strings.TrimSpace(userAgent),
 	}
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.authMatchesLocked(snap) {
+		return AuthSession{}, errCredentialsChanged
+	}
+	prev := append([]AuthSession(nil), s.state.Sessions...)
 	s.pruneExpiredSessionsLocked(now.Unix())
 	s.state.Sessions = append([]AuthSession{sess}, s.state.Sessions...)
 	if len(s.state.Sessions) > maxActiveSessions {
 		s.state.Sessions = s.state.Sessions[:maxActiveSessions]
 	}
 	if err := s.saveLocked(); err != nil {
+		s.state.Sessions = prev
 		return AuthSession{}, err
 	}
 	return sess, nil
@@ -215,7 +237,8 @@ func (s *Store) RevokeSession(token string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	filtered := s.state.Sessions[:0]
+	prev := append([]AuthSession(nil), s.state.Sessions...)
+	filtered := make([]AuthSession, 0, len(s.state.Sessions))
 	changed := false
 	for _, sess := range s.state.Sessions {
 		if subtle.ConstantTimeCompare([]byte(sess.Token), []byte(token)) == 1 {
@@ -228,7 +251,11 @@ func (s *Store) RevokeSession(token string) error {
 		return nil
 	}
 	s.state.Sessions = filtered
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.state.Sessions = prev
+		return err
+	}
+	return nil
 }
 
 func (s *Store) UpdateCredentials(currentPassword, newUsername, newPassword, keepSessionToken string) (string, error) {
@@ -239,44 +266,53 @@ func (s *Store) UpdateCredentials(currentPassword, newUsername, newPassword, kee
 	if len([]rune(newUsername)) > 32 {
 		return "", errors.New("用户名不能超过 32 个字符")
 	}
+	if newPassword != "" && len(newPassword) < 4 {
+		return "", errors.New("新密码至少需要 4 位")
+	}
+
+	snap, hasAuth := s.snapshotAuth()
+	if !hasAuth {
+		return "", errors.New("当前密码不正确")
+	}
+	authKDFSem <- struct{}{}
+	ok := verifyPassword(currentPassword, snap.PasswordSalt, snap.PasswordHash)
+	var newSalt, newHash string
+	var hashErr error
+	if ok && newPassword != "" {
+		newSalt, newHash, hashErr = hashPassword(newPassword)
+	}
+	<-authKDFSem
+	if !ok {
+		return "", errors.New("当前密码不正确")
+	}
+	if hashErr != nil {
+		return "", hashErr
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state.Auth == nil || !verifyPassword(currentPassword, s.state.Auth.PasswordSalt, s.state.Auth.PasswordHash) {
-		return "", errors.New("当前密码不正确")
+	if !s.authMatchesLocked(snap) {
+		return "", errCredentialsChanged
 	}
-
+	prevAuth, prevSessions := *s.state.Auth, append([]AuthSession(nil), s.state.Sessions...)
 	s.state.Auth.Username = newUsername
 	if newPassword != "" {
-		if len(newPassword) < 4 {
-			return "", errors.New("新密码至少需要 4 位")
-		}
-		salt, hash, err := hashPassword(newPassword)
-		if err != nil {
-			return "", err
-		}
-		s.state.Auth.PasswordSalt = salt
-		s.state.Auth.PasswordHash = hash
+		s.state.Auth.PasswordSalt, s.state.Auth.PasswordHash = newSalt, newHash
 	}
 	s.state.Auth.UpdatedAt = time.Now().UTC()
 
-	// Keep active session (updated username), invalidate other sessions if password changed.
-	if newPassword != "" {
-		kept := make([]AuthSession, 0, 1)
-		for _, sess := range s.state.Sessions {
-			if keepSessionToken != "" && subtle.ConstantTimeCompare([]byte(sess.Token), []byte(keepSessionToken)) == 1 {
-				sess.Username = newUsername
-				kept = append(kept, sess)
-			}
+	updated := make([]AuthSession, 0, len(s.state.Sessions))
+	for _, sess := range s.state.Sessions {
+		if newPassword != "" && (keepSessionToken == "" || subtle.ConstantTimeCompare([]byte(sess.Token), []byte(keepSessionToken)) != 1) {
+			continue
 		}
-		s.state.Sessions = kept
-	} else {
-		for i := range s.state.Sessions {
-			s.state.Sessions[i].Username = newUsername
-		}
+		sess.Username = newUsername
+		updated = append(updated, sess)
 	}
+	s.state.Sessions = updated
 
 	if err := s.saveLocked(); err != nil {
+		*s.state.Auth, s.state.Sessions = prevAuth, prevSessions
 		return "", err
 	}
 	return newUsername, nil
@@ -296,7 +332,6 @@ func (s *Store) ValidatePushToken(candidate string) bool {
 		if subtle.ConstantTimeCompare([]byte(candidate), []byte(s.state.PushTokens[i].Token)) == 1 {
 			now := time.Now().UTC()
 			s.state.PushTokens[i].LastUsedAt = &now
-			_ = s.saveLocked()
 			return true
 		}
 	}
@@ -389,4 +424,81 @@ func (s *Store) pruneExpiredSessionsLocked(nowUnix int64) {
 		}
 	}
 	s.state.Sessions = active
+}
+
+type loginOutcome int
+
+const (
+	loginReleased loginOutcome = iota
+	loginFailed
+	loginSucceeded
+)
+
+type loginWindow struct {
+	fails    int
+	inflight int
+	resetAt  time.Time
+}
+
+type loginRateLimiter struct {
+	mu       sync.Mutex
+	maxFails int
+	window   time.Duration
+	entries  map[string]loginWindow
+}
+
+func (l *loginRateLimiter) reserve(ip string, now time.Time) (bool, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e, ok := l.entries[ip]
+	if ok && !now.Before(e.resetAt) {
+		e.fails = 0
+		e.resetAt = time.Time{}
+	}
+	if e.fails+e.inflight >= l.maxFails {
+		retryAfter := time.Second
+		if now.Before(e.resetAt) {
+			retryAfter = e.resetAt.Sub(now)
+		}
+		return false, retryAfter
+	}
+	if !ok && len(l.entries) >= 4096 {
+		for k, v := range l.entries {
+			if v.inflight == 0 {
+				delete(l.entries, k)
+			}
+		}
+	}
+	e.inflight++
+	l.entries[ip] = e
+	return true, 0
+}
+
+func (l *loginRateLimiter) finish(ip string, now time.Time, outcome loginOutcome) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e, ok := l.entries[ip]
+	if !ok {
+		return
+	}
+	if e.inflight > 0 {
+		e.inflight--
+	}
+	switch outcome {
+	case loginSucceeded:
+		e.fails = 0
+		e.resetAt = time.Time{}
+	case loginFailed:
+		if !now.Before(e.resetAt) {
+			e.fails = 1
+			e.resetAt = now.Add(l.window)
+		} else {
+			e.fails++
+		}
+	}
+	if e.inflight == 0 && (e.fails == 0 || !now.Before(e.resetAt)) {
+		delete(l.entries, ip)
+		return
+	}
+	l.entries[ip] = e
 }
