@@ -82,11 +82,10 @@ type persistedState struct {
 }
 
 type Store struct {
-	mu                    sync.RWMutex
-	path                  string
-	tokenOverride         string
-	state                 persistedState
-	afterAuthSnapshotHook func() // test-only hook invoked after snapshotting auth credentials
+	mu           sync.RWMutex
+	path         string
+	tokenOverride string
+	state        persistedState
 }
 
 func LoadOrCreateStore(path string, tokenOverride string) (*Store, bool, error) {
