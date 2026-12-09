@@ -178,11 +178,11 @@ func (s *Store) Authenticate(username, password, persist, userAgent string) (Aut
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.state.Auth == nil ||
 		subtle.ConstantTimeCompare([]byte(s.state.Auth.Username), []byte(authUser)) != 1 ||
 		subtle.ConstantTimeCompare([]byte(s.state.Auth.PasswordSalt), []byte(authSalt)) != 1 ||
 		subtle.ConstantTimeCompare([]byte(s.state.Auth.PasswordHash), []byte(authHash)) != 1 {
+		s.mu.Unlock()
 		return AuthSession{}, errors.New("用户名或密码错误")
 	}
 
@@ -200,7 +200,9 @@ func (s *Store) Authenticate(username, password, persist, userAgent string) (Aut
 	if len(s.state.Sessions) > maxActiveSessions {
 		s.state.Sessions = s.state.Sessions[:maxActiveSessions]
 	}
-	if err := s.saveLocked(); err != nil {
+	s.mu.Unlock()
+
+	if err := s.SaveNow(); err != nil {
 		return AuthSession{}, err
 	}
 	return sess, nil
@@ -231,7 +233,6 @@ func (s *Store) RevokeSession(token string) error {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	filtered := s.state.Sessions[:0]
 	changed := false
 	for _, sess := range s.state.Sessions {
@@ -242,10 +243,25 @@ func (s *Store) RevokeSession(token string) error {
 		filtered = append(filtered, sess)
 	}
 	if !changed {
+		s.mu.Unlock()
+		// If a previous state write (e.g. an earlier failed revoke) left unsynced state,
+		// retry persisting now instead of reporting false success.
+		s.flushMu.Lock()
+		needsSync := s.dirtyGen > s.flushedGen
+		s.flushMu.Unlock()
+		if needsSync {
+			return s.SaveNow()
+		}
 		return nil
 	}
 	s.state.Sessions = filtered
-	return s.saveLocked()
+	// Mark dirty inside s.mu.Lock() so a concurrent RevokeSession cannot see
+	// "!changed && dirtyGen <= flushedGen" and report false success before persistence finishes.
+	s.flushMu.Lock()
+	s.dirtyGen++
+	s.flushMu.Unlock()
+	s.mu.Unlock()
+	return s.persistSnapshot()
 }
 
 func (s *Store) UpdateCredentials(currentPassword, newUsername, newPassword, keepSessionToken string) (string, error) {
@@ -288,11 +304,11 @@ func (s *Store) UpdateCredentials(currentPassword, newUsername, newPassword, kee
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.state.Auth == nil ||
 		subtle.ConstantTimeCompare([]byte(s.state.Auth.Username), []byte(oldUser)) != 1 ||
 		subtle.ConstantTimeCompare([]byte(s.state.Auth.PasswordSalt), []byte(oldSalt)) != 1 ||
 		subtle.ConstantTimeCompare([]byte(s.state.Auth.PasswordHash), []byte(oldHash)) != 1 {
+		s.mu.Unlock()
 		return "", errors.New("凭据已被其他请求修改，请重试")
 	}
 
@@ -318,8 +334,9 @@ func (s *Store) UpdateCredentials(currentPassword, newUsername, newPassword, kee
 			s.state.Sessions[i].Username = newUsername
 		}
 	}
+	s.mu.Unlock()
 
-	if err := s.saveLocked(); err != nil {
+	if err := s.SaveNow(); err != nil {
 		return "", err
 	}
 	return newUsername, nil
@@ -330,20 +347,37 @@ func (s *Store) ValidatePushToken(candidate string) bool {
 	if candidate == "" {
 		return false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
 	if s.tokenOverride != "" && subtle.ConstantTimeCompare([]byte(candidate), []byte(s.tokenOverride)) == 1 {
+		s.mu.RUnlock()
 		return true
 	}
+	var matchedID string
 	for i := range s.state.PushTokens {
 		if subtle.ConstantTimeCompare([]byte(candidate), []byte(s.state.PushTokens[i].Token)) == 1 {
-			now := time.Now().UTC()
-			s.state.PushTokens[i].LastUsedAt = &now
-			_ = s.saveLocked()
-			return true
+			matchedID = s.state.PushTokens[i].ID
+			break
 		}
 	}
-	return false
+	if matchedID == "" {
+		s.mu.RUnlock()
+		return false
+	}
+
+	// Update lastUsed inside RLock so DeletePushToken (under Lock) cannot race and leave an orphaned ID.
+	nowNano := time.Now().UTC().UnixNano()
+	s.lastUsedMu.Lock()
+	if s.lastUsed == nil {
+		s.lastUsed = make(map[string]int64)
+	}
+	if nowNano > s.lastUsed[matchedID] {
+		s.lastUsed[matchedID] = nowNano
+	}
+	s.lastUsedMu.Unlock()
+	s.mu.RUnlock()
+
+	s.markDirty()
+	return true
 }
 
 func (s *Store) LookupPushTokenName(candidate string) string {
@@ -363,9 +397,20 @@ func (s *Store) LookupPushTokenName(candidate string) string {
 
 func (s *Store) ListPushTokens() []PushToken {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	out := make([]PushToken, len(s.state.PushTokens))
 	copy(out, s.state.PushTokens)
+	s.mu.RUnlock()
+
+	s.lastUsedMu.Lock()
+	for i := range out {
+		if ts, ok := s.lastUsed[out[i].ID]; ok && ts > 0 {
+			if out[i].LastUsedAt == nil || ts > out[i].LastUsedAt.UnixNano() {
+				t := time.Unix(0, ts).UTC()
+				out[i].LastUsedAt = &t
+			}
+		}
+	}
+	s.lastUsedMu.Unlock()
 	return out
 }
 
@@ -393,9 +438,10 @@ func (s *Store) CreatePushToken(name string) (PushToken, error) {
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.state.PushTokens = append([]PushToken{item}, s.state.PushTokens...)
-	if err := s.saveLocked(); err != nil {
+	s.mu.Unlock()
+
+	if err := s.SaveNow(); err != nil {
 		return PushToken{}, err
 	}
 	return item, nil
@@ -407,7 +453,6 @@ func (s *Store) DeletePushToken(id string) (bool, error) {
 		return false, nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	filtered := s.state.PushTokens[:0]
 	removed := false
 	for _, item := range s.state.PushTokens {
@@ -418,10 +463,15 @@ func (s *Store) DeletePushToken(id string) (bool, error) {
 		filtered = append(filtered, item)
 	}
 	if !removed {
+		s.mu.Unlock()
 		return false, nil
 	}
 	s.state.PushTokens = filtered
-	return true, s.saveLocked()
+	s.lastUsedMu.Lock()
+	delete(s.lastUsed, id)
+	s.lastUsedMu.Unlock()
+	s.mu.Unlock()
+	return true, s.SaveNow()
 }
 
 func (s *Store) pruneExpiredSessionsLocked(nowUnix int64) {
