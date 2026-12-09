@@ -916,6 +916,55 @@
   let lastResumeSync = 0;
   let fetchMessagesInFlight = null;
   let activeRowGestureCount = 0;
+  let remoteSyncSeq = 0;
+  // msgId -> { markSeq: number, doneSeq: number }
+  // Monotonic read barrier: prevents stale in-flight GET /api/messages snapshots from
+  // resurrecting unread counts while a local read mutation is in flight or newer than the GET.
+  const optimisticReads = new Map();
+
+  function beginOptimisticRead(msgIds) {
+    const markSeq = ++remoteSyncSeq;
+    const entries = [];
+    for (const id of msgIds) {
+      if (!id) continue;
+      const entry = { markSeq, doneSeq: Infinity };
+      optimisticReads.set(id, entry);
+      entries.push([id, entry]);
+    }
+    return entries;
+  }
+
+  function finishOptimisticRead(entries) {
+    if (!entries || !entries.length) return;
+    const doneSeq = ++remoteSyncSeq;
+    for (const [, entry] of entries) {
+      entry.doneSeq = doneSeq;
+    }
+  }
+
+  function applyOptimisticReads(messages, reqSeq) {
+    if (!optimisticReads.size) return;
+    const present = new Set();
+    for (const m of messages) {
+      if (!m || !m.id) continue;
+      present.add(m.id);
+      const rec = optimisticReads.get(m.id);
+      if (!rec) continue;
+      if (m.read) {
+        if (rec.doneSeq < Infinity) optimisticReads.delete(m.id);
+      } else if (reqSeq < rec.doneSeq) {
+        m.read = true;
+      } else {
+        optimisticReads.delete(m.id);
+      }
+    }
+    for (const [id, rec] of optimisticReads.entries()) {
+      if (!present.has(id) && rec.doneSeq < Infinity) {
+        optimisticReads.delete(id);
+      }
+    }
+  }
+
   function isListGestureActive() {
     return activeRowGestureCount > 0;
   }
@@ -929,16 +978,43 @@
     lastResumeSync = Date.now();
     const task = (async () => {
       try {
+        const reqSeq = ++remoteSyncSeq;
         const data = await api("/api/messages");
         const nextMessages = Array.isArray(data.messages) ? data.messages : [];
         const nextMuted = data.muted_channels && typeof data.muted_channels === "object" ? data.muted_channels : {};
         const nextMeta = data.channel_meta && typeof data.channel_meta === "object" ? data.channel_meta : {};
         const nextFolders = Array.isArray(data.folders) ? data.folders : [];
+
+        applyOptimisticReads(nextMessages, reqSeq);
+
+        let autoReadCh = "";
+        let autoReadEntries = null;
+        if (state.route === "chat" && state.activeChatId && !document.hidden) {
+          const activeId = state.activeChatId;
+          const activeUnreadIds = [];
+          for (const m of nextMessages) {
+            const g = (m.group || "").trim() || "默认频道";
+            if (!m.read && g === activeId) {
+              m.read = true;
+              if (m.id) activeUnreadIds.push(m.id);
+            }
+          }
+          if (activeUnreadIds.length) {
+            autoReadCh = activeId;
+            autoReadEntries = beginOptimisticRead(activeUnreadIds);
+          }
+        }
+
         const nextSig = computeRemoteSnapshotSig(nextMessages, nextMuted, nextMeta, nextFolders);
         const hadEmptyBootPlaceholder = !state.hasLoadedRemote && state.messages.length === 0;
         const dataChanged = nextSig !== state.lastRemoteSig || hadEmptyBootPlaceholder;
 
         state.hasLoadedRemote = true;
+        if (autoReadCh) {
+          api("/api/channels/read", { method: "POST", json: { channel: autoReadCh } })
+            .catch(() => {})
+            .finally(() => finishOptimisticRead(autoReadEntries));
+        }
         if (!dataChanged) return;
 
         state.messages = nextMessages;
@@ -975,41 +1051,65 @@
     } catch {}
   }
 
-  function clearRowUnreadLocally(chName) {
-    if (!chName) return;
+  function patchExistingListRows(allChannels) {
     const scrollEl = $("tg-list-scroll");
-    if (!scrollEl) return;
-    const rows = scrollEl.querySelectorAll(".tg-chat-row[data-open-chat]");
-    for (const row of rows) {
-      if (row.dataset.openChat === chName) {
-        const shell = row.closest(".tg-row-shell");
-        if (shell && shell.__rowState) shell.__rowState.unread = 0;
-        row.querySelector(".tg-unread-badge")?.remove();
-        break;
-      }
+    if (!scrollEl || scrollEl.dataset.emptySig) return;
+    const byId = new Map(allChannels.map((c) => [c.id, c]));
+    for (const child of Array.from(scrollEl.children)) {
+      const chId = child.dataset && child.dataset.chId;
+      if (!chId || !child.__refs || !child.__rowState) continue;
+      const ch = byId.get(chId);
+      if (ch) patchChannelRowShell(child, ch);
     }
+  }
+
+  function flushPendingListSync() {
+    if (state.openChatTimer) {
+      clearTimeout(state.openChatTimer);
+      state.openChatTimer = null;
+    }
+    if (state.openingChatId) {
+      state.openingChatId = null;
+      $("tg-list-scroll")?.querySelectorAll(".tg-chat-row.is-opening").forEach((el) => el.classList.remove("is-opening"));
+    }
+    if (!state.pendingListSync) return;
+    state.pendingListSync = false;
+    const allChannels = buildChannels();
+    renderFolderBar(allChannels);
+    renderListRows(allChannels);
   }
 
   async function markChannelRead(chName, opts = {}) {
     let changed = false;
+    const readIds = [];
     for (const m of state.messages) {
       const g = (m.group || "").trim() || "默认频道";
       if (!m.read && (!chName || g === chName)) {
         m.read = true;
         changed = true;
+        if (m.id) readIds.push(m.id);
       }
     }
     if (!changed) return;
+    const readEntries = beginOptimisticRead(readIds);
     saveCache();
-    if (opts.deferListRender) {
-      const allChannels = buildChannels();
-      syncAppBadge(allChannels);
-      clearRowUnreadLocally(chName);
+    const allChannels = buildChannels();
+    syncAppBadge(allChannels);
+    renderFolderBar(allChannels);
+    if (opts.deferListReorder) {
+      // Keep row order stable while chat slides in, but patch badges & folder counts cleanly via single source
+      patchExistingListRows(allChannels);
       state.pendingListSync = true;
     } else {
-      render();
+      state.pendingListSync = false;
+      renderListRows(allChannels);
     }
-    try { await api("/api/channels/read", { method: "POST", json: { channel: chName || "" } }); } catch {}
+    if (state.activeChatId && !opts.skipChatRender) renderChatRoom(allChannels, false);
+    try {
+      await api("/api/channels/read", { method: "POST", json: { channel: chName || "" } });
+    } catch {} finally {
+      finishOptimisticRead(readEntries);
+    }
   }
 
   async function deleteMessageById(id) {
@@ -1034,13 +1134,22 @@
     const targetChs = filterChannels(buildChannels(), folderId).filter((c) => c.unread > 0);
     if (!targetChs.length) return;
     const chSet = new Set(targetChs.map((c) => c.id));
+    const readIds = [];
     for (const m of state.messages) {
       const g = (m.group || "").trim() || "默认频道";
-      if (!m.read && chSet.has(g)) m.read = true;
+      if (!m.read && chSet.has(g)) {
+        m.read = true;
+        if (m.id) readIds.push(m.id);
+      }
     }
+    const readEntries = beginOptimisticRead(readIds);
     saveCache();
     render();
-    await Promise.allSettled([...chSet].map((id) => api("/api/channels/read", { method: "POST", json: { channel: id } })));
+    try {
+      await Promise.allSettled([...chSet].map((id) => api("/api/channels/read", { method: "POST", json: { channel: id } })));
+    } finally {
+      finishOptimisticRead(readEntries);
+    }
   }
 
   async function setChannelFolder(chId, folderName) {
@@ -1566,10 +1675,6 @@
       if (openSwipeRow) { closeOpenSwipe(); return; }
       const targetId = row.dataset.openChat;
       if (!targetId) return;
-      if (state.openChatTimer) {
-        clearTimeout(state.openChatTimer);
-        state.openChatTimer = null;
-      }
       scrollEl.querySelectorAll(".tg-chat-row.is-opening").forEach((el) => {
         if (el !== row) el.classList.remove("is-opening");
       });
@@ -1583,17 +1688,6 @@
         if (hitMsg) matchMsgId = hitMsg.id;
       }
       openChat(targetId, { highlightMsgId: matchMsgId });
-      state.openChatTimer = setTimeout(() => {
-        state.openChatTimer = null;
-        state.openingChatId = null;
-        row.classList.remove("is-opening");
-        if (state.pendingListSync) {
-          state.pendingListSync = false;
-          const allChannels = buildChannels();
-          renderFolderBar(allChannels);
-          renderListRows(allChannels);
-        }
-      }, 400);
     };
 
     return shell;
@@ -2040,6 +2134,10 @@
   // ===================== NAVIGATION ACTIONS & RIGHT-SWIPE BACK =====================
   function openChat(chName, opts = {}) {
     closeChMenu();
+    if (state.openChatTimer) {
+      clearTimeout(state.openChatTimer);
+      state.openChatTimer = null;
+    }
     if (state.closeChatTimer) {
       clearTimeout(state.closeChatTimer);
       state.closeChatTimer = null;
@@ -2051,29 +2149,44 @@
     renderChatRoom(buildChannels(), true);
     syncNavClasses({ instant: !!opts.instant });
     if (!opts.fromPopstate) commitNavForward(makeNavEntry("chat", chName));
-    markChannelRead(chName, { deferListRender: true });
+    if (opts.instant) {
+      state.openingChatId = null;
+      $("tg-list-scroll")?.querySelectorAll(".tg-chat-row.is-opening").forEach((el) => el.classList.remove("is-opening"));
+      markChannelRead(chName, { deferListReorder: false, skipChatRender: true });
+    } else {
+      markChannelRead(chName, { deferListReorder: true, skipChatRender: true });
+      state.openChatTimer = setTimeout(() => {
+        flushPendingListSync();
+      }, 400);
+    }
   }
 
   function closeChat(opts = {}) {
     closeChMenu();
-    if (state.openChatTimer) {
-      clearTimeout(state.openChatTimer);
-      state.openChatTimer = null;
-    }
     if (state.closeChatTimer) {
       clearTimeout(state.closeChatTimer);
       state.closeChatTimer = null;
     }
-    state.openingChatId = null;
-    $("tg-list-scroll")?.querySelectorAll(".tg-chat-row.is-opening").forEach((el) => el.classList.remove("is-opening"));
+    if (state.activeChatId) {
+      markChannelRead(state.activeChatId, { deferListReorder: false, skipChatRender: true });
+    }
+    // For non-swipe exit (button/Esc/popstate), sync deferred list order BEFORE slide-out starts
+    // so frame 0 of the revealed list is already in final settled state.
+    if (!opts.fromSwipe) {
+      flushPendingListSync();
+    } else {
+      if (state.openChatTimer) {
+        clearTimeout(state.openChatTimer);
+        state.openChatTimer = null;
+      }
+      state.openingChatId = null;
+      $("tg-list-scroll")?.querySelectorAll(".tg-chat-row.is-opening").forEach((el) => el.classList.remove("is-opening"));
+    }
     state.route = "list";
-    // Update nav classes BEFORE releasing drag inline styles or mutating list DOM (prevents snap-back replay)
+    // Update nav classes BEFORE releasing drag inline styles (prevents snap-back replay on swipe handoff)
     syncNavClasses({ instant: !!opts.instant });
     if (state.pendingListSync) {
-      state.pendingListSync = false;
-      const allChannels = buildChannels();
-      renderFolderBar(allChannels);
-      renderListRows(allChannels);
+      flushPendingListSync();
     }
     if (!opts.fromPopstate) commitNavBack(makeNavEntry("list"));
     if (opts.instant) {
@@ -2255,6 +2368,7 @@
       if (!locked && (Math.abs(mx) > 10 || Math.abs(my) > 10)) {
         locked = mx > 0 && Math.abs(mx) > Math.abs(my) * 1.25 ? "h" : "v";
         if (locked === "h") {
+          if (underlyingEl === $("page-list")) flushPendingListSync();
           pageEl.classList.add("dragging");
           underlyingEl.classList.add("dragging");
           if (pageEl.setPointerCapture) {
@@ -3421,7 +3535,7 @@
       await fetchMessages(true, { force: true });
       if (state.route === "chat" && state.activeChatId === targetCh) {
         renderChatRoom(buildChannels(), true);
-        markChannelRead(targetCh, { deferListRender: true });
+        markChannelRead(targetCh, { deferListReorder: false, skipChatRender: true });
       }
       return true;
     }
@@ -3431,7 +3545,7 @@
       await fetchMessages(true, { force: true });
       if (state.route === "chat" && state.activeChatId === targetCh) {
         const cur = buildChannels().find((c) => c.id === targetCh);
-        if (cur && cur.unread > 0) markChannelRead(targetCh, { deferListRender: true });
+        if (cur && cur.unread > 0) markChannelRead(targetCh, { deferListReorder: false, skipChatRender: true });
       }
       return true;
     }
@@ -3589,6 +3703,7 @@
 
   function render(opts = {}) {
     applyThemeAndPalette();
+    state.pendingListSync = false;
     const allChannels = buildChannels();
     syncAppBadge(allChannels);
     renderFolderBar(allChannels);
@@ -3606,6 +3721,9 @@
     if (document.hidden) return;
     if ($("auth-gate")?.classList.contains("open")) return;
     consumePendingNavIntent({ instant: true });
+    if (state.route === "chat" && state.activeChatId) {
+      markChannelRead(state.activeChatId, { deferListReorder: false });
+    }
     const now = Date.now();
     if (now - lastResumeSync < 800) return;
     lastResumeSync = now;
