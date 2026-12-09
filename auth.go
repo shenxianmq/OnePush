@@ -7,7 +7,10 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"net/netip"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -136,14 +139,19 @@ func (s *Store) AuthUsername() string {
 
 func (s *Store) Authenticate(username, password, persist, userAgent string) (AuthSession, error) {
 	u := strings.TrimSpace(username)
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
+	s.mu.RLock()
 	if s.state.Auth == nil {
+		s.mu.RUnlock()
 		return AuthSession{}, errors.New("auth not initialized")
 	}
-	userMatch := subtle.ConstantTimeCompare([]byte(u), []byte(s.state.Auth.Username)) == 1
-	passMatch := verifyPassword(password, s.state.Auth.PasswordSalt, s.state.Auth.PasswordHash)
+	authUser := s.state.Auth.Username
+	authSalt := s.state.Auth.PasswordSalt
+	authHash := s.state.Auth.PasswordHash
+	s.mu.RUnlock()
+
+	userMatch := subtle.ConstantTimeCompare([]byte(u), []byte(authUser)) == 1
+	passMatch := verifyPassword(password, authSalt, authHash)
 	if !userMatch || !passMatch {
 		return AuthSession{}, errors.New("用户名或密码错误")
 	}
@@ -167,6 +175,15 @@ func (s *Store) Authenticate(username, password, persist, userAgent string) (Aut
 	default:
 		persist = "permanent"
 		expiresAt = 0
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Auth == nil ||
+		subtle.ConstantTimeCompare([]byte(s.state.Auth.Username), []byte(authUser)) != 1 ||
+		subtle.ConstantTimeCompare([]byte(s.state.Auth.PasswordSalt), []byte(authSalt)) != 1 ||
+		subtle.ConstantTimeCompare([]byte(s.state.Auth.PasswordHash), []byte(authHash)) != 1 {
+		return AuthSession{}, errors.New("用户名或密码错误")
 	}
 
 	sess := AuthSession{
@@ -240,23 +257,49 @@ func (s *Store) UpdateCredentials(currentPassword, newUsername, newPassword, kee
 		return "", errors.New("用户名不能超过 32 个字符")
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state.Auth == nil || !verifyPassword(currentPassword, s.state.Auth.PasswordSalt, s.state.Auth.PasswordHash) {
+	s.mu.RLock()
+	if s.state.Auth == nil {
+		s.mu.RUnlock()
+		return "", errors.New("当前密码不正确")
+	}
+	oldUser := s.state.Auth.Username
+	oldSalt := s.state.Auth.PasswordSalt
+	oldHash := s.state.Auth.PasswordHash
+	s.mu.RUnlock()
+
+	if s.afterAuthSnapshotHook != nil {
+		s.afterAuthSnapshotHook()
+	}
+
+	if !verifyPassword(currentPassword, oldSalt, oldHash) {
 		return "", errors.New("当前密码不正确")
 	}
 
-	s.state.Auth.Username = newUsername
+	var newSalt, newHash string
 	if newPassword != "" {
 		if len(newPassword) < 4 {
 			return "", errors.New("新密码至少需要 4 位")
 		}
-		salt, hash, err := hashPassword(newPassword)
+		var err error
+		newSalt, newHash, err = hashPassword(newPassword)
 		if err != nil {
 			return "", err
 		}
-		s.state.Auth.PasswordSalt = salt
-		s.state.Auth.PasswordHash = hash
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Auth == nil ||
+		subtle.ConstantTimeCompare([]byte(s.state.Auth.Username), []byte(oldUser)) != 1 ||
+		subtle.ConstantTimeCompare([]byte(s.state.Auth.PasswordSalt), []byte(oldSalt)) != 1 ||
+		subtle.ConstantTimeCompare([]byte(s.state.Auth.PasswordHash), []byte(oldHash)) != 1 {
+		return "", errors.New("凭据已被其他请求修改，请重试")
+	}
+
+	s.state.Auth.Username = newUsername
+	if newPassword != "" {
+		s.state.Auth.PasswordSalt = newSalt
+		s.state.Auth.PasswordHash = newHash
 	}
 	s.state.Auth.UpdatedAt = time.Now().UTC()
 
@@ -389,4 +432,205 @@ func (s *Store) pruneExpiredSessionsLocked(nowUnix int64) {
 		}
 	}
 	s.state.Sessions = active
+}
+
+const (
+	loginLimitMaxEntries = 4096
+	loginLimitWindow     = time.Minute
+	loginLimitMaxTries   = 5
+	loginLimitBaseLock   = 30 * time.Second
+	loginLimitMaxLock    = 15 * time.Minute
+	loginLimitStaleTTL   = 15 * time.Minute
+)
+
+type loginLimitEntry struct {
+	attempts     int
+	windowStart  time.Time
+	failures     int
+	blockedUntil time.Time
+	lastSeen     time.Time
+}
+
+// loginRateLimiter enforces bounded per-IP login rate limiting and failure backoff
+// before expensive PBKDF2 verification runs, preventing credential-stuffing CPU DoS and map OOM.
+type loginRateLimiter struct {
+	mu          sync.Mutex
+	entries     map[string]*loginLimitEntry
+	maxEntries  int
+	window      time.Duration
+	maxAttempts int
+	baseLock    time.Duration
+	maxLock     time.Duration
+	staleTTL    time.Duration
+	now         func() time.Time
+}
+
+func newLoginRateLimiter() *loginRateLimiter {
+	return &loginRateLimiter{
+		entries:     make(map[string]*loginLimitEntry),
+		maxEntries:  loginLimitMaxEntries,
+		window:      loginLimitWindow,
+		maxAttempts: loginLimitMaxTries,
+		baseLock:    loginLimitBaseLock,
+		maxLock:     loginLimitMaxLock,
+		staleTTL:    loginLimitStaleTTL,
+		now:         time.Now,
+	}
+}
+
+func pbkdf2ConcurrencyLimit() int {
+	n := runtime.NumCPU()
+	if n < 2 {
+		return 2
+	}
+	if n > 4 {
+		return 4
+	}
+	return n
+}
+
+// normalizeLoginLimitKey canonicalizes IPv4 (including IPv4-mapped IPv6) and buckets
+// IPv6 addresses by /64 prefix so attackers rotating interface IDs share one budget.
+func normalizeLoginLimitKey(ip string) string {
+	raw := strings.TrimSpace(ip)
+	if raw == "" {
+		return "unknown"
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return raw
+	}
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	return netip.PrefixFrom(addr, 64).Masked().String()
+}
+
+func (l *loginRateLimiter) Allow(ip string) (bool, time.Duration) {
+	key := normalizeLoginLimitKey(ip)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	now := l.now()
+	entry, ok := l.entries[key]
+	if ok {
+		if now.Before(entry.blockedUntil) {
+			entry.lastSeen = now
+			return false, entry.blockedUntil.Sub(now)
+		}
+		if now.Sub(entry.lastSeen) >= l.staleTTL {
+			entry.attempts = 0
+			entry.failures = 0
+			entry.windowStart = now
+			entry.blockedUntil = time.Time{}
+		} else if now.Sub(entry.windowStart) >= l.window {
+			entry.attempts = 0
+			entry.windowStart = now
+		}
+		entry.lastSeen = now
+		if entry.attempts >= l.maxAttempts {
+			retry := l.window - now.Sub(entry.windowStart)
+			if retry < time.Second {
+				retry = time.Second
+			}
+			return false, retry
+		}
+		entry.attempts++
+		return true, 0
+	}
+
+	if !l.evictIfNeededLocked(now) {
+		return false, l.baseLock
+	}
+	l.entries[key] = &loginLimitEntry{
+		attempts:    1,
+		windowStart: now,
+		lastSeen:    now,
+	}
+	return true, 0
+}
+
+func (l *loginRateLimiter) RecordFailure(ip string) {
+	key := normalizeLoginLimitKey(ip)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	now := l.now()
+	entry, ok := l.entries[key]
+	if !ok {
+		if !l.evictIfNeededLocked(now) {
+			return
+		}
+		entry = &loginLimitEntry{
+			attempts:    1,
+			windowStart: now,
+		}
+		l.entries[key] = entry
+	} else if !now.Before(entry.blockedUntil) && now.Sub(entry.lastSeen) >= l.staleTTL {
+		entry.attempts = 1
+		entry.failures = 0
+		entry.windowStart = now
+		entry.blockedUntil = time.Time{}
+	}
+	entry.lastSeen = now
+	entry.failures++
+	if entry.failures >= l.maxAttempts {
+		shift := entry.failures - l.maxAttempts
+		if shift > 5 {
+			shift = 5
+		}
+		lockFor := l.baseLock << shift
+		if lockFor > l.maxLock {
+			lockFor = l.maxLock
+		}
+		entry.blockedUntil = now.Add(lockFor)
+	}
+}
+
+func (l *loginRateLimiter) Reset(ip string) {
+	if strings.TrimSpace(ip) == "" {
+		return
+	}
+	key := normalizeLoginLimitKey(ip)
+	l.mu.Lock()
+	delete(l.entries, key)
+	l.mu.Unlock()
+}
+
+// evictIfNeededLocked frees a slot without ever evicting actively locked entries.
+// Returns false if all slots are occupied by active lockouts (caller must fail closed).
+func (l *loginRateLimiter) evictIfNeededLocked(now time.Time) bool {
+	if len(l.entries) < l.maxEntries {
+		return true
+	}
+	for k, e := range l.entries {
+		if now.Before(e.blockedUntil) {
+			continue
+		}
+		if (e.failures == 0 && now.Sub(e.lastSeen) >= l.window) || now.Sub(e.lastSeen) >= l.staleTTL {
+			delete(l.entries, k)
+		}
+	}
+	if len(l.entries) < l.maxEntries {
+		return true
+	}
+	var oldestKey string
+	var oldestTime time.Time
+	found := false
+	for k, e := range l.entries {
+		if now.Before(e.blockedUntil) {
+			continue
+		}
+		if !found || e.lastSeen.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = e.lastSeen
+			found = true
+		}
+	}
+	if !found {
+		return false
+	}
+	delete(l.entries, oldestKey)
+	return true
 }

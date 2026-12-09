@@ -9,12 +9,15 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -24,10 +27,36 @@ import (
 var webAssets embed.FS
 
 type Server struct {
-	store    *Store
-	sender   *PushSender
-	mediaDir string
-	mux      *http.ServeMux
+	store              *Store
+	sender             *PushSender
+	mediaDir           string
+	mux                *http.ServeMux
+	loginLimiter       *loginRateLimiter
+	pbkdf2Sem          chan struct{}
+	authAcquireTimeout time.Duration
+	trustedProxies     []netip.Prefix
+}
+
+func parseTrustedProxies(raw string) []netip.Prefix {
+	prefixes := []netip.Prefix{
+		netip.MustParsePrefix("127.0.0.0/8"),
+		netip.MustParsePrefix("::1/128"),
+	}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(part); err == nil {
+			prefixes = append(prefixes, p.Masked())
+			continue
+		}
+		if addr, err := netip.ParseAddr(part); err == nil {
+			addr = addr.Unmap()
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+		}
+	}
+	return prefixes
 }
 
 func NewServer(store *Store, sender *PushSender) (*Server, error) {
@@ -38,10 +67,14 @@ func NewServer(store *Store, sender *PushSender) (*Server, error) {
 
 	mediaDir := filepath.Join(filepath.Dir(store.path), "media")
 	s := &Server{
-		store:    store,
-		sender:   sender,
-		mediaDir: mediaDir,
-		mux:      http.NewServeMux(),
+		store:              store,
+		sender:             sender,
+		mediaDir:           mediaDir,
+		mux:                http.NewServeMux(),
+		loginLimiter:       newLoginRateLimiter(),
+		pbkdf2Sem:          make(chan struct{}, pbkdf2ConcurrencyLimit()),
+		authAcquireTimeout: 200 * time.Millisecond,
+		trustedProxies:     parseTrustedProxies(os.Getenv("TRUSTED_PROXIES")),
 	}
 
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -109,6 +142,13 @@ func NewServer(store *Store, sender *PushSender) (*Server, error) {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	rc := http.NewResponseController(w)
+	if r.Method == http.MethodPost && r.URL.Path == "/api/upload" {
+		_ = rc.SetReadDeadline(time.Now().Add(60 * time.Second))
+		_ = rc.SetWriteDeadline(time.Now().Add(60 * time.Second))
+	} else if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+		_ = rc.SetReadDeadline(time.Now().Add(15 * time.Second))
+	}
 	s.mux.ServeHTTP(w, r)
 }
 
@@ -225,21 +265,106 @@ func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) isTrustedProxy(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	for _, p := range s.trustedProxies {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	host := strings.TrimSpace(r.RemoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	peerAddr, err := netip.ParseAddr(host)
+	if err != nil {
+		if host == "" {
+			return "unknown"
+		}
+		return host
+	}
+	peerAddr = peerAddr.Unmap()
+	if s.isTrustedProxy(peerAddr) {
+		if xffLines := r.Header.Values("X-Forwarded-For"); len(xffLines) > 0 {
+			var parts []string
+			for _, line := range xffLines {
+				for _, seg := range strings.Split(line, ",") {
+					if trimmed := strings.TrimSpace(seg); trimmed != "" {
+						parts = append(parts, trimmed)
+					}
+				}
+			}
+			for i := len(parts) - 1; i >= 0; i-- {
+				cand, cerr := netip.ParseAddr(parts[i])
+				if cerr != nil {
+					break
+				}
+				cand = cand.Unmap()
+				if !s.isTrustedProxy(cand) {
+					return cand.String()
+				}
+			}
+		}
+	}
+	return peerAddr.String()
+}
+
+func (s *Server) acquirePBKDF2Slot(w http.ResponseWriter, r *http.Request) (func(), bool) {
+	timer := time.NewTimer(s.authAcquireTimeout)
+	select {
+	case s.pbkdf2Sem <- struct{}{}:
+		timer.Stop()
+		return func() { <-s.pbkdf2Sem }, true
+	case <-r.Context().Done():
+		timer.Stop()
+		return nil, false
+	case <-timer.C:
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "登录服务繁忙，请稍后再试"})
+		return nil, false
+	}
+}
+
 func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
+	ip := s.clientIP(r)
+	if ok, retryAfter := s.loginLimiter.Allow(ip); !ok {
+		secs := int(retryAfter.Seconds())
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "登录尝试过于频繁，请稍后再试"})
+		return
+	}
+
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
 		Persist  string `json:"persist"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024)).Decode(&req); err != nil {
+		s.loginLimiter.RecordFailure(ip)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
+
+	release, ok := s.acquirePBKDF2Slot(w, r)
+	if !ok {
+		return
+	}
+	defer release()
+
 	sess, err := s.store.Authenticate(req.Username, req.Password, req.Persist, r.UserAgent())
 	if err != nil {
+		s.loginLimiter.RecordFailure(ip)
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error()})
 		return
 	}
+	s.loginLimiter.Reset(ip)
 	setSessionCookie(w, r, sess)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
@@ -281,6 +406,12 @@ func (s *Server) handleUpdateCredentials(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	curTok := s.extractSessionToken(r)
+	release, ok := s.acquirePBKDF2Slot(w, r)
+	if !ok {
+		return
+	}
+	defer release()
+
 	uname, err := s.store.UpdateCredentials(req.CurrentPassword, req.NewUsername, req.NewPassword, curTok)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -956,6 +1087,16 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+}
+
 func main() {
 	addr := envOr("LISTEN_ADDR", ":8787")
 	dataDir := envOr("DATA_DIR", "./data")
@@ -977,13 +1118,7 @@ func main() {
 		log.Fatalf("init server failed: %v", err)
 	}
 
-	httpServer := &http.Server{
-		Addr:              addr,
-		Handler:           srvHandler,
-		ReadHeaderTimeout: 10 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
+	httpServer := newHTTPServer(addr, srvHandler)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
