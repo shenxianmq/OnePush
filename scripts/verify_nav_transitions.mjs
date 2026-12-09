@@ -579,7 +579,205 @@ async function main() {
     await page.send("Page.bringToFront");
     results.push({ name: "T8 notification open-mode=list pref sync & list landing", swPrefSynced, listColdOnList, ...(await readProbeSnapshot(page)) });
 
-    console.log("ALL 8 REAL CHROMIUM NAVIGATION TESTS PASSED:");
+    // Restore notifOpen="chat" for unread regression tests
+    await page.eval(`document.getElementById("open-settings-btn").click()`);
+    await page.waitFor(`() => document.getElementById("nav-vp").classList.contains("show-settings")`);
+    await page.eval(`document.querySelector('#set-notif-open-seg [data-notif-open="chat"]').click()`);
+    await sleep(120);
+    await page.eval(`document.getElementById("set-back-btn").click()`);
+    await sleep(450);
+
+    const readUnreadSnapshot = () => page.eval(`(() => {
+      const betaBadge = document.querySelector('.tg-chat-row[data-open-chat="Beta"] .tg-unread-badge')?.textContent || "";
+      const alphaBadge = document.querySelector('.tg-chat-row[data-open-chat="Alpha"] .tg-unread-badge')?.textContent || "";
+      const unreadTabCount = document.querySelector('#tg-folder-bar [data-folder="unread"] .tg-tab-count')?.textContent || "";
+      const allTabCounts = Array.from(document.querySelectorAll('#tg-folder-bar .tg-tab-count')).map((el) => el.textContent);
+      return { betaBadge, alphaBadge, unreadTabCount, allTabCounts };
+    })()`);
+
+    // ------------------------------------------------------------------
+    // TEST 9: First-frame exit (swipe-back mid-drag & 0ms back click) clears row + folder-bar unread
+    // ------------------------------------------------------------------
+    await seedMessages(baseUrl, pushToken, [
+      { group: "Beta", title: "T9 Swipe Unread", body: "Check folder bar & row during mid-drag" }
+    ]);
+    await sleep(850);
+    await page.eval(`window.dispatchEvent(new Event("focus"))`);
+    await page.waitFor(`() => Boolean(document.querySelector('.tg-chat-row[data-open-chat="Beta"] .tg-unread-badge')) && Boolean(document.querySelector('#tg-folder-bar [data-folder="unread"] .tg-tab-count'))`);
+    await sleep(80);
+
+    // 9A: Enter Beta, wait <400ms, start swipe-back drag (exposes underlying #page-list BEFORE closeChat)
+    await page.eval(`document.querySelector('.tg-chat-row[data-open-chat="Beta"]').click()`);
+    await sleep(100);
+    const t9MidDrag = await page.eval(`(async () => {
+      const chat = document.getElementById("page-chat");
+      chat.dispatchEvent(new PointerEvent("pointerdown", { clientX: 80, clientY: 300, pointerId: 91, pointerType: "touch", bubbles: true }));
+      chat.dispatchEvent(new PointerEvent("pointermove", { clientX: 220, clientY: 300, pointerId: 91, pointerType: "touch", bubbles: true }));
+      const betaBadge = document.querySelector('.tg-chat-row[data-open-chat="Beta"] .tg-unread-badge')?.textContent || "";
+      const unreadTabCount = document.querySelector('#tg-folder-bar [data-folder="unread"] .tg-tab-count')?.textContent || "";
+      chat.dispatchEvent(new PointerEvent("pointerup", { clientX: 220, clientY: 300, pointerId: 91, pointerType: "touch", bubbles: true }));
+      return { betaBadge, unreadTabCount };
+    })()`);
+    assert.equal(t9MidDrag.betaBadge, "", `T9A: Beta row unread badge still visible mid-swipe: "${t9MidDrag.betaBadge}"`);
+    assert.equal(t9MidDrag.unreadTabCount, "", `T9A: Folder-bar unread count still visible mid-swipe: "${t9MidDrag.unreadTabCount}"`);
+    await sleep(480);
+
+    // 9B: Enter Beta, wait <400ms, click back and sample at 0ms synchronously
+    await seedMessages(baseUrl, pushToken, [
+      { group: "Beta", title: "T9 Click Back", body: "Check 0ms back frame" }
+    ]);
+    await sleep(850);
+    await page.eval(`window.dispatchEvent(new Event("focus"))`);
+    await page.waitFor(`() => Boolean(document.querySelector('.tg-chat-row[data-open-chat="Beta"] .tg-unread-badge')) && Boolean(document.querySelector('#tg-folder-bar [data-folder="unread"] .tg-tab-count'))`);
+    await sleep(80);
+    await page.eval(`document.querySelector('.tg-chat-row[data-open-chat="Beta"]').click()`);
+    await sleep(100);
+    const t9ZeroMs = await page.eval(`(() => {
+      document.getElementById("chat-back-btn").click();
+      return {
+        betaBadge: document.querySelector('.tg-chat-row[data-open-chat="Beta"] .tg-unread-badge')?.textContent || "",
+        unreadTabCount: document.querySelector('#tg-folder-bar [data-folder="unread"] .tg-tab-count')?.textContent || ""
+      };
+    })()`);
+    assert.equal(t9ZeroMs.betaBadge, "", `T9B: Beta row unread badge still present at 0ms back frame: "${t9ZeroMs.betaBadge}"`);
+    assert.equal(t9ZeroMs.unreadTabCount, "", `T9B: Folder-bar unread count still present at 0ms back frame: "${t9ZeroMs.unreadTabCount}"`);
+    await sleep(480);
+    results.push({ name: "T9 first-frame exit unread clear (mid-swipe & 0ms back)", t9MidDrag, t9ZeroMs, ...(await readProbeSnapshot(page)) });
+
+    // ------------------------------------------------------------------
+    // TEST 10: Notification direct-open (no row.onclick timer) -> swipe expose & exit must be 0 unread
+    // ------------------------------------------------------------------
+    await seedMessages(baseUrl, pushToken, [
+      { group: "Alpha", title: "T10 Notif Direct", body: "Direct open via Cache intent" }
+    ]);
+    await sleep(850);
+    await page.eval(`window.dispatchEvent(new Event("focus"))`);
+    await page.waitFor(`() => Boolean(document.querySelector('.tg-chat-row[data-open-chat="Alpha"] .tg-unread-badge')) && Boolean(document.querySelector('#tg-folder-bar [data-folder="unread"] .tg-tab-count'))`);
+    await sleep(80);
+    await page.eval(`(async () => {
+      const cache = await caches.open("onepush-nav-intent-v1");
+      await cache.put("/__onepush_pending_nav__", new Response(JSON.stringify({
+        clickId: "test-click-t10",
+        mode: "chat",
+        channel: "Alpha",
+        id: "",
+        ts: Date.now()
+      }), { headers: { "Content-Type": "application/json" } }));
+    })()`);
+    await page.eval(`window.dispatchEvent(new Event("focus"))`);
+    await page.waitFor(`() => document.getElementById("nav-vp").classList.contains("show-chat") && document.getElementById("chat-title").textContent === "Alpha"`);
+    await sleep(120);
+    const t10MidDrag = await page.eval(`(async () => {
+      const chat = document.getElementById("page-chat");
+      chat.dispatchEvent(new PointerEvent("pointerdown", { clientX: 80, clientY: 300, pointerId: 101, pointerType: "touch", bubbles: true }));
+      chat.dispatchEvent(new PointerEvent("pointermove", { clientX: 220, clientY: 300, pointerId: 101, pointerType: "touch", bubbles: true }));
+      const alphaBadge = document.querySelector('.tg-chat-row[data-open-chat="Alpha"] .tg-unread-badge')?.textContent || "";
+      const unreadTabCount = document.querySelector('#tg-folder-bar [data-folder="unread"] .tg-tab-count')?.textContent || "";
+      chat.dispatchEvent(new PointerEvent("pointerup", { clientX: 220, clientY: 300, pointerId: 101, pointerType: "touch", bubbles: true }));
+      return { alphaBadge, unreadTabCount };
+    })()`);
+    assert.equal(t10MidDrag.alphaBadge, "", `T10: Alpha row unread badge leaked on notif-open swipe: "${t10MidDrag.alphaBadge}"`);
+    assert.equal(t10MidDrag.unreadTabCount, "", `T10: Folder-bar unread count leaked on notif-open swipe: "${t10MidDrag.unreadTabCount}"`);
+    await sleep(480);
+    results.push({ name: "T10 notif direct-open exit unread clear", t10MidDrag, ...(await readProbeSnapshot(page)) });
+
+    // ------------------------------------------------------------------
+    // TEST 11: Stale in-flight GET /api/messages race against markChannelRead must NOT resurrect unread
+    // ------------------------------------------------------------------
+    await seedMessages(baseUrl, pushToken, [
+      { group: "Beta", title: "T11 Stale Race", body: "In-flight GET returns read:false after markChannelRead" }
+    ]);
+    await sleep(850);
+    await page.eval(`window.dispatchEvent(new Event("focus"))`);
+    await page.waitFor(`() => Boolean(document.querySelector('.tg-chat-row[data-open-chat="Beta"] .tg-unread-badge'))`);
+    await sleep(850);
+
+    // Hold the next GET /api/messages response AFTER it has fetched the unread snapshot from server
+    await page.eval(`(() => {
+      window.__origFetchT11 = window.fetch.bind(window);
+      window.__t11Gate = null;
+      window.__t11Held = false;
+      window.__t11ReadPosted = false;
+      let armed = true;
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input?.url || "";
+        const method = (init?.method || "GET").toUpperCase();
+        if (armed && method === "GET" && url.includes("/api/messages")) {
+          armed = false;
+          const res = await window.__origFetchT11(input, init);
+          window.__t11Held = true;
+          await new Promise((resolve) => { window.__t11Gate = resolve; });
+          return res;
+        }
+        if (method === "POST" && url.includes("/api/channels/read")) {
+          const res = await window.__origFetchT11(input, init);
+          window.__t11ReadPosted = true;
+          return res;
+        }
+        return window.__origFetchT11(input, init);
+      };
+      window.__t11Kick = setInterval(() => {
+        if (window.__t11Held) {
+          clearInterval(window.__t11Kick);
+          window.__t11Kick = null;
+          return;
+        }
+        window.dispatchEvent(new Event("focus"));
+      }, 250);
+      window.dispatchEvent(new Event("focus"));
+    })()`);
+    await page.waitFor(`() => window.__t11Held === true`);
+    await page.eval(`(() => { if (window.__t11Kick) { clearInterval(window.__t11Kick); window.__t11Kick = null; } })()`);
+
+    // Enter Beta while stale GET /api/messages (containing Beta read:false) is still in flight
+    await page.eval(`document.querySelector('.tg-chat-row[data-open-chat="Beta"]').click()`);
+    await page.waitFor(`() => document.getElementById("nav-vp").classList.contains("show-chat") && window.__t11ReadPosted === true`);
+
+    // Release the stale GET response and verify unread is NOT resurrected
+    await page.eval(`(() => { window.__t11Gate?.(); })()`);
+    await sleep(120);
+    await page.eval(`document.getElementById("chat-back-btn").click()`);
+    const t11Immediate = await readUnreadSnapshot();
+    await sleep(480);
+    const t11Settled = await readUnreadSnapshot();
+    await page.eval(`(() => { if (window.__origFetchT11) { window.fetch = window.__origFetchT11; delete window.__origFetchT11; } })()`);
+    assert.equal(t11Immediate.betaBadge, "", `T11: stale GET resurrected Beta row badge immediately: "${t11Immediate.betaBadge}"`);
+    assert.equal(t11Immediate.unreadTabCount, "", `T11: stale GET resurrected folder-bar unread immediately: "${t11Immediate.unreadTabCount}"`);
+    assert.equal(t11Settled.betaBadge, "", `T11: stale GET resurrected Beta row badge after settle: "${t11Settled.betaBadge}"`);
+    assert.equal(t11Settled.unreadTabCount, "", `T11: stale GET resurrected folder-bar unread after settle: "${t11Settled.unreadTabCount}"`);
+    results.push({ name: "T11 stale GET /api/messages race immunity", t11Immediate, t11Settled, ...(await readProbeSnapshot(page)) });
+
+    // ------------------------------------------------------------------
+    // TEST 12: New message arrives while viewing active chat -> auto-marked read, 0 unread on exit & server
+    // ------------------------------------------------------------------
+    await page.eval(`document.querySelector('.tg-chat-row[data-open-chat="Alpha"]').click()`);
+    await page.waitFor(`() => document.getElementById("nav-vp").classList.contains("show-chat") && document.getElementById("chat-title").textContent === "Alpha"`);
+    await sleep(450);
+
+    await seedMessages(baseUrl, pushToken, [
+      { group: "Alpha", title: "T12 Live In-Chat", body: "Arrived while user is actively viewing Alpha" }
+    ]);
+    await sleep(850);
+    await page.eval(`window.dispatchEvent(new Event("focus"))`);
+    await page.waitFor(`() => document.getElementById("chat-canvas").textContent.includes("Arrived while user is actively viewing Alpha")`);
+    await sleep(150);
+
+    await page.eval(`document.getElementById("chat-back-btn").click()`);
+    const t12Immediate = await readUnreadSnapshot();
+    await sleep(480);
+    const t12Settled = await readUnreadSnapshot();
+    const t12ServerUnread = await page.eval(`(async () => {
+      const res = await fetch("/api/messages", { credentials: "same-origin", cache: "no-store" });
+      const data = await res.json();
+      return (data.messages || []).filter((m) => ((m.group || "").trim() || "默认频道") === "Alpha" && !m.read).length;
+    })()`);
+    assert.equal(t12Immediate.alphaBadge, "", `T12: Alpha row badge still present after viewing live message: "${t12Immediate.alphaBadge}"`);
+    assert.equal(t12Immediate.unreadTabCount, "", `T12: Folder-bar unread still present after viewing live message: "${t12Immediate.unreadTabCount}"`);
+    assert.equal(t12Settled.alphaBadge, "", `T12: Alpha row badge still present after settle: "${t12Settled.alphaBadge}"`);
+    assert.equal(t12ServerUnread, 0, `T12: Server still has ${t12ServerUnread} unread message(s) in Alpha after viewing`);
+    results.push({ name: "T12 active-chat live incoming message auto-read", t12Immediate, t12Settled, t12ServerUnread, ...(await readProbeSnapshot(page)) });
+
+    console.log(`ALL ${results.length} REAL CHROMIUM NAVIGATION TESTS PASSED:`);
     for (const r of results) {
       console.log(`- [PASS] ${r.name}:`, JSON.stringify({
         url: r.url,
