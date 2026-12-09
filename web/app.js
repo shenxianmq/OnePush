@@ -716,6 +716,34 @@
     p.textContent = p.dataset.letter || "O";
   };
 
+  function isIOSStandalone() {
+    const ua = navigator.userAgent || "";
+    const isIOS = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    if (!isIOS) return false;
+    return window.navigator.standalone === true
+      || (typeof window.matchMedia === "function" && window.matchMedia("(display-mode: standalone)").matches);
+  }
+
+  function toSafariExternalUrl(rawUrl) {
+    const u = String(rawUrl || "").trim();
+    if (/^https:\/\//i.test(u)) return `x-safari-https://${u.slice(8)}`;
+    if (/^http:\/\//i.test(u)) return `x-safari-http://${u.slice(7)}`;
+    return "";
+  }
+
+  function openExternalUrlInIOSStandalone(rawUrl) {
+    const safariUrl = toSafariExternalUrl(rawUrl);
+    if (!safariUrl) return false;
+    const a = document.createElement("a");
+    a.href = safariUrl;
+    a.rel = "noreferrer";
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return true;
+  }
+
   function inlineMd(s, otp = "") {
     let out = esc(s);
     out = out.replace(/`([^`]+)`/g, (_, c) => {
@@ -723,7 +751,7 @@
       return `<code class="md-code${isOtp ? " otp-code" : ""}" data-copy="${c}">${c}</code>`;
     });
     out = out.replace(/\|\|([^|]+)\|\|/g, (_, t) => `<span class="md-spoiler" data-spoiler>${t}</span>`);
-    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, `<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>`);
+    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, `<a href="$2" target="_blank" rel="noopener noreferrer" data-ext-link="$2">$1</a>`);
     out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     out = out.replace(/\*([^*]+)\*/g, "<em>$1</em>");
     return out;
@@ -1878,7 +1906,13 @@
               </div>
             </div>
           </div>
-          ${btns.length ? `<div class="tg-inline-kb">${btns.map((b) => `<button type="button" class="tg-kb-btn ${b.primary ? "primary" : ""}" data-inline-btn='${esc(JSON.stringify(b))}'>${esc(b.label)}</button>`).join("")}</div>` : ""}
+          ${btns.length ? `<div class="tg-inline-kb">${btns.map((b) => {
+            if (b.kind === "link" && toSafariExternalUrl(b.url)) {
+              const safeUrl = String(b.url).trim();
+              return `<a class="tg-kb-btn ${b.primary ? "primary" : ""}" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" data-ext-link="${esc(safeUrl)}">${esc(b.label)}</a>`;
+            }
+            return `<button type="button" class="tg-kb-btn ${b.primary ? "primary" : ""}" data-inline-btn='${esc(JSON.stringify(b))}'>${esc(b.label)}</button>`;
+          }).join("")}</div>` : ""}
         </div>
       `);
     }
@@ -1947,13 +1981,22 @@
         renderChatRoom(buildChannels(), false);
       };
     });
+    canvas.querySelectorAll("a[data-ext-link]").forEach((linkEl) => {
+      linkEl.onclick = (e) => {
+        e.stopPropagation();
+        if (!isIOSStandalone()) return;
+        const rawUrl = linkEl.dataset.extLink || linkEl.getAttribute("href") || "";
+        if (openExternalUrlInIOSStandalone(rawUrl)) {
+          e.preventDefault();
+        }
+      };
+    });
     canvas.querySelectorAll("[data-inline-btn]").forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
         try {
           const b = JSON.parse(btn.dataset.inlineBtn);
-          if (b.kind === "link" && b.url) window.open(b.url, "_blank", "noopener,noreferrer");
-          else if (b.kind === "copy") copyText(b.value || b.label);
+          if (b.kind === "copy") copyText(b.value || b.label);
           else showToast(`已触发：${b.label}`);
         } catch {}
       };
