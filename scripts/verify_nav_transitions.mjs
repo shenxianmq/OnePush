@@ -475,6 +475,43 @@ async function main() {
     assert.equal(t5.popstateCount, 0, "T5 cold-start: must use replaceState (0 popstate), not history.back out of site");
     results.push({ name: "T5 cold-start deep link safe return", ...t5 });
     await cdp.send("Target.closeTarget", { targetId: deepPage.targetId });
+
+    // 5B: Cold-start notification deep link (/?msg=m1&channel=Alpha) -> left-edge swipe (x=0) MUST exit to list
+    const deepEdgePage = await openTab(cdp, `${baseUrl}/?msg=m1&channel=Alpha`);
+    await deepEdgePage.waitFor(`() => document.getElementById("nav-vp").classList.contains("show-chat") && document.getElementById("chat-title").textContent === "Alpha"`);
+    await installProbes(deepEdgePage);
+    await sleep(200);
+    await resetProbes(deepEdgePage);
+    const t5EdgeDrag = await deepEdgePage.eval(`(async () => {
+      const chat = document.getElementById("page-chat");
+      chat.dispatchEvent(new PointerEvent("pointerdown", { clientX: 0, clientY: 320, pointerId: 51, pointerType: "touch", bubbles: true }));
+      chat.dispatchEvent(new PointerEvent("pointermove", { clientX: 180, clientY: 320, pointerId: 51, pointerType: "touch", bubbles: true }));
+      const draggingAtEdge0 = chat.classList.contains("dragging");
+      chat.dispatchEvent(new PointerEvent("pointerup", { clientX: 180, clientY: 320, pointerId: 51, pointerType: "touch", bubbles: true }));
+      return { draggingAtEdge0 };
+    })()`);
+    await sleep(500);
+    const t5Edge = await readProbeSnapshot(deepEdgePage);
+    assert.equal(t5EdgeDrag.draggingAtEdge0, true, "T5B: cold-start deep link must engage swipe-back from x=0 left edge");
+    assert.equal(t5Edge.url, "/", "T5B: left-edge swipe on cold-start deep link must exit to /");
+    assert.equal(t5Edge.historyIdx, 0, "T5B: expected historyIdx 0");
+    assert.equal(t5Edge.popstateCount, 0, "T5B: must stay in app via replaceState (0 popstate)");
+    // After returning to list and entering Beta via user tap, left-edge deadzone MUST re-enable for native swipe
+    await deepEdgePage.eval(`document.querySelector('.tg-chat-row[data-open-chat="Beta"]').click()`);
+    await deepEdgePage.waitFor(`() => document.getElementById("nav-vp").classList.contains("show-chat") && document.getElementById("chat-title").textContent === "Beta"`);
+    await sleep(450);
+    const t5ReArmedDeadzone = await deepEdgePage.eval(`(() => {
+      const chat = document.getElementById("page-chat");
+      chat.dispatchEvent(new PointerEvent("pointerdown", { clientX: 12, clientY: 320, pointerId: 52, pointerType: "touch", bubbles: true }));
+      chat.dispatchEvent(new PointerEvent("pointermove", { clientX: 200, clientY: 320, pointerId: 52, pointerType: "touch", bubbles: true }));
+      const dragging = chat.classList.contains("dragging");
+      chat.dispatchEvent(new PointerEvent("pointerup", { clientX: 200, clientY: 320, pointerId: 52, pointerType: "touch", bubbles: true }));
+      return { dragging, stillOpen: document.getElementById("nav-vp").classList.contains("show-chat") };
+    })()`);
+    assert.equal(t5ReArmedDeadzone.dragging, false, "T5B: after user tap from list, left-edge deadzone must re-arm");
+    assert.equal(t5ReArmedDeadzone.stillOpen, true, "T5B: left-edge touch after user tap must stay reserved for native swipe");
+    results.push({ name: "T5B cold-start left-edge swipe exit + deadzone re-arm", t5EdgeDrag, t5ReArmedDeadzone, ...t5Edge });
+    await cdp.send("Target.closeTarget", { targetId: deepEdgePage.targetId });
     await page.send("Page.bringToFront");
     await sleep(150);
 
@@ -527,15 +564,23 @@ async function main() {
     })()`);
     assert.equal(intentCleared, true, "T7: pending nav intent cache entry must be cleared after consumption");
     await resetProbes(page);
-    await page.eval(`document.getElementById("chat-back-btn").click()`);
+    const t7EdgeSwipe = await page.eval(`(async () => {
+      const chat = document.getElementById("page-chat");
+      chat.dispatchEvent(new PointerEvent("pointerdown", { clientX: 8, clientY: 320, pointerId: 71, pointerType: "touch", bubbles: true }));
+      chat.dispatchEvent(new PointerEvent("pointermove", { clientX: 200, clientY: 320, pointerId: 71, pointerType: "touch", bubbles: true }));
+      const draggingAtEdge = chat.classList.contains("dragging");
+      chat.dispatchEvent(new PointerEvent("pointerup", { clientX: 200, clientY: 320, pointerId: 71, pointerType: "touch", bubbles: true }));
+      return { draggingAtEdge };
+    })()`);
     await sleep(500);
     const t7 = await readProbeSnapshot(page);
-    assert.equal(t7.url, "/", "T7: expected URL / after returning from notification chat");
+    assert.equal(t7EdgeSwipe.draggingAtEdge, true, "T7: notification Cache-intent direct open must allow left-edge swipe back");
+    assert.equal(t7.url, "/", "T7: expected URL / after left-edge swipe from notification chat");
     await page.eval(`window.dispatchEvent(new Event("focus"))`);
     await sleep(250);
     const stayedOnList = await page.eval(`!document.getElementById("nav-vp").classList.contains("show-chat")`);
     assert.equal(stayedOnList, true, "T7: subsequent focus must not re-open consumed notification chat");
-    results.push({ name: "T7 notification Cache-intent wakeup + single-shot consume", intentCleared, stayedOnList, ...t7 });
+    results.push({ name: "T7 notification Cache-intent wakeup + left-edge swipe + single-shot consume", intentCleared, stayedOnList, t7EdgeSwipe, ...t7 });
 
     // ------------------------------------------------------------------
     // TEST 8: Notification open-mode setting ("list") syncs to SW cache & lands on list
