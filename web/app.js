@@ -288,8 +288,16 @@
     navExpectedPop = null;
   }
 
+  function canNativeEdgeSwipeBack() {
+    const hs = window.history.state;
+    const top = navStack[navStack.length - 1];
+    return navStack.length > 1
+      && Boolean(top && top.nativeBackSafe)
+      && Boolean(hs && hs.app === NAV_APP_TAG && hs.sid === NAV_SESSION_ID && hs.idx === navStack.length - 1 && hs.idx > 0);
+  }
+
   function initNavHistory() {
-    const entry = makeNavEntry();
+    const entry = { ...makeNavEntry(), nativeBackSafe: false };
     navStack.length = 0;
     navStack.push(entry);
     try {
@@ -300,15 +308,35 @@
   function commitNavForward(entry) {
     const top = navStack[navStack.length - 1];
     if (navEntryMatches(top, entry)) return;
+    const next = { ...entry, nativeBackSafe: true };
     if (navExpectedPop) {
-      navStack.push(entry);
+      navStack.push(next);
       navExpectedPop.superseded = true;
       return;
     }
-    navStack.push(entry);
+    navStack.push(next);
     const idx = navStack.length - 1;
     try {
-      window.history.pushState(buildHistoryState(entry, idx), "", navEntryUrl(entry));
+      window.history.pushState(buildHistoryState(next, idx), "", navEntryUrl(next));
+    } catch {}
+  }
+
+  function commitNavReplace(entry) {
+    const top = navStack[navStack.length - 1];
+    if (navEntryMatches(top, entry)) return;
+    const replaceIdx = navStack.length > 0 ? navStack.length - 1 : 0;
+    const preserveSafe = replaceIdx > 0 && Boolean(top && top.nativeBackSafe);
+    const next = { ...entry, nativeBackSafe: preserveSafe };
+    if (navExpectedPop) {
+      if (navStack.length > 0) navStack[navStack.length - 1] = next;
+      else navStack.push(next);
+      navExpectedPop.superseded = "replace";
+      return;
+    }
+    if (navStack.length > 0) navStack[replaceIdx] = next;
+    else navStack.push(next);
+    try {
+      window.history.replaceState(buildHistoryState(next, replaceIdx), "", navEntryUrl(next));
     } catch {}
   }
 
@@ -343,25 +371,27 @@
       }
     }
 
+    const fallback = { ...targetEntry, nativeBackSafe: false };
     navStack.length = 0;
-    navStack.push(targetEntry);
+    navStack.push(fallback);
     try {
-      window.history.replaceState(buildHistoryState(targetEntry, 0), "", navEntryUrl(targetEntry));
+      window.history.replaceState(buildHistoryState(fallback, 0), "", navEntryUrl(fallback));
     } catch {}
   }
 
   function syncNavStackFromPopstate(entry, hs) {
     if (hs && hs.app === NAV_APP_TAG && hs.sid === NAV_SESSION_ID && typeof hs.idx === "number" && hs.idx >= 0) {
       if (hs.idx < navStack.length) {
+        const prevSafe = Boolean(navStack[hs.idx]?.nativeBackSafe);
         navStack.length = hs.idx + 1;
-        navStack[hs.idx] = entry;
+        navStack[hs.idx] = { ...entry, nativeBackSafe: hs.idx > 0 ? prevSafe : false };
       } else {
-        while (navStack.length < hs.idx) navStack.push(makeNavEntry("list"));
-        navStack.push(entry);
+        while (navStack.length < hs.idx) navStack.push({ ...makeNavEntry("list"), nativeBackSafe: navStack.length > 0 });
+        navStack.push({ ...entry, nativeBackSafe: hs.idx > 0 });
       }
     } else {
       navStack.length = 0;
-      navStack.push(entry);
+      navStack.push({ ...entry, nativeBackSafe: false });
     }
   }
 
@@ -2148,7 +2178,11 @@
     // Render & anchor to bottom synchronously BEFORE slide-in starts (zero vertical jump)
     renderChatRoom(buildChannels(), true);
     syncNavClasses({ instant: !!opts.instant });
-    if (!opts.fromPopstate) commitNavForward(makeNavEntry("chat", chName));
+    if (!opts.fromPopstate) {
+      const navEntry = makeNavEntry("chat", chName);
+      if (opts.replaceHistory) commitNavReplace(navEntry);
+      else commitNavForward(navEntry);
+    }
     if (opts.instant) {
       state.openingChatId = null;
       $("tg-list-scroll")?.querySelectorAll(".tg-chat-row.is-opening").forEach((el) => el.classList.remove("is-opening"));
@@ -2273,13 +2307,17 @@
   window.addEventListener("popstate", (e) => {
     const hs = e.state;
     if (navExpectedPop && hs && hs.app === NAV_APP_TAG && hs.sid === NAV_SESSION_ID && hs.idx === navExpectedPop.idx) {
-      const wasSuperseded = navExpectedPop.superseded;
+      const superseded = navExpectedPop.superseded;
       clearExpectedPop();
-      if (wasSuperseded) {
+      if (superseded) {
         const cur = navStack[navStack.length - 1];
         if (cur) {
           try {
-            window.history.pushState(buildHistoryState(cur, navStack.length - 1), "", navEntryUrl(cur));
+            if (superseded === "replace") {
+              window.history.replaceState(buildHistoryState(cur, navStack.length - 1), "", navEntryUrl(cur));
+            } else {
+              window.history.pushState(buildHistoryState(cur, navStack.length - 1), "", navEntryUrl(cur));
+            }
           } catch {}
         }
       }
@@ -2332,9 +2370,9 @@
     if (!e.target.closest("#ch-menu-pop") && !e.target.closest("#chat-head-av")) closeChMenu();
   });
 
-  // Reusable 60fps iOS right-swipe-back gesture with left-edge deadzone & seamless handoff
+  // Reusable 60fps iOS right-swipe-back gesture with adaptive left-edge deadzone & seamless handoff
   function bindSwipeBack(pageEl, underlyingEl, isActiveFn, onCloseFn) {
-    let sx = 0, sy = 0, st = 0, dx = 0, locked = null, capturedPid = null;
+    let active = false, activePid = null, sx = 0, sy = 0, st = 0, dx = 0, locked = null, capturedPid = null;
     const releaseCapture = () => {
       if (capturedPid !== null && pageEl.releasePointerCapture) {
         try { pageEl.releasePointerCapture(capturedPid); } catch {}
@@ -2350,20 +2388,26 @@
         underlyingEl.style.transform = "";
         underlyingEl.style.opacity = "";
       }
-      sx = 0; dx = 0; locked = null;
+      active = false; activePid = null; sx = 0; sy = 0; dx = 0; locked = null;
     };
     window.addEventListener("blur", abort);
     window.addEventListener("resize", abort);
+    pageEl.addEventListener("touchmove", (e) => {
+      if (locked === "h" && e.cancelable) e.preventDefault();
+    }, { passive: false });
     pageEl.addEventListener("pointerdown", (e) => {
       if (e.button === 2 || !isActiveFn()) return;
-      // Leave screen left edge to native iOS/Safari edge-swipe-back so dual gesture channels never fight
-      if (e.pointerType === "touch" && e.clientX < SWIPE_EDGE_DEADZONE_PX) return;
+      // Leave screen left edge to native iOS/Safari edge-swipe-back ONLY when a user-initiated
+      // in-app history entry exists to return to; on cold-start or notification direct landings
+      // (no native back target), handle the full left edge smoothly in JS.
+      if (e.pointerType === "touch" && e.clientX < SWIPE_EDGE_DEADZONE_PX && canNativeEdgeSwipeBack()) return;
       if (e.target.closest("[data-hscroll],input,textarea")) return;
       if (e.clientX > 72 && e.target.closest("button,a")) return;
+      active = true; activePid = e.pointerId;
       sx = e.clientX; sy = e.clientY; st = Date.now(); dx = 0; locked = null;
     });
     pageEl.addEventListener("pointermove", (e) => {
-      if (!sx) return;
+      if (!active || e.pointerId !== activePid) return;
       const mx = e.clientX - sx, my = e.clientY - sy;
       if (!locked && (Math.abs(mx) > 10 || Math.abs(my) > 10)) {
         locked = mx > 0 && Math.abs(mx) > Math.abs(my) * 1.25 ? "h" : "v";
@@ -2385,8 +2429,8 @@
         underlyingEl.style.opacity = String(0.78 + 0.22 * p);
       }
     });
-    const finish = () => {
-      if (!sx) return;
+    const finish = (e) => {
+      if (!active || (e && e.pointerId !== activePid)) return;
       const wasH = locked === "h";
       const finalDx = dx;
       const elapsed = Math.max(1, Date.now() - st);
@@ -2397,7 +2441,7 @@
           // Seamless handoff: keep inline drag transforms intact until onCloseFn switches nav classes,
           // so the page transitions directly from finalDx -> 100% without ever snapping back to 0.
           releaseCapture();
-          sx = 0; dx = 0; locked = null;
+          active = false; activePid = null; sx = 0; sy = 0; dx = 0; locked = null;
           onCloseFn({ fromSwipe: true });
           return;
         }
@@ -2406,7 +2450,10 @@
     };
     pageEl.addEventListener("pointerup", finish);
     // System/browser cancellation (e.g., native edge gesture takeover) must only abort, never commit close
-    pageEl.addEventListener("pointercancel", abort);
+    pageEl.addEventListener("pointercancel", (e) => {
+      if (!active || (e && e.pointerId !== activePid)) return;
+      abort();
+    });
   }
 
   bindSwipeBack($("page-chat"), $("page-list"), () => state.route === "chat", (o) => closeChat(o));
@@ -3541,7 +3588,7 @@
     }
 
     if (hasLocalChannel) {
-      openChat(targetCh, { instant: useInstant });
+      openChat(targetCh, { instant: useInstant, replaceHistory: true });
       await fetchMessages(true, { force: true });
       if (state.route === "chat" && state.activeChatId === targetCh) {
         const cur = buildChannels().find((c) => c.id === targetCh);
@@ -3552,7 +3599,7 @@
 
     await fetchMessages(true, { force: true });
     if (buildChannels().some((c) => c.id === targetCh)) {
-      openChat(targetCh, { instant: useInstant });
+      openChat(targetCh, { instant: useInstant, replaceHistory: true });
       return true;
     }
     return false;
