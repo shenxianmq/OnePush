@@ -81,6 +81,10 @@ func NewServer(store *Store, sender *PushSender) (*Server, error) {
 	s.mux.HandleFunc("DELETE /api/folders/{name}", s.withSession(s.handleDeleteFolder))
 	s.mux.HandleFunc("POST /api/upload", s.withAuth(s.handleUploadMedia))
 	s.mux.HandleFunc("POST /api/push", s.withAuth(s.handleJSONPush))
+	// Interactive approvals: polling/consumption use withAuth; deciding MUST be human session only (withSession).
+	s.mux.HandleFunc("GET /api/approvals/{id}", s.withAuth(s.handleGetApproval))
+	s.mux.HandleFunc("POST /api/approvals/{id}/decide", s.withSession(s.handleDecideApproval))
+	s.mux.HandleFunc("POST /api/approvals/{id}/consume", s.withAuth(s.handleConsumeApproval))
 	s.mux.HandleFunc("GET /media/{name}", s.handleServeMedia)
 	s.mux.HandleFunc("GET /api/avatar/{name}", s.handleChannelAvatar)
 	s.mux.HandleFunc("GET /manifest.json", s.handleManifest)
@@ -854,13 +858,14 @@ func (s *Server) handleJSONPush(w http.ResponseWriter, r *http.Request) {
 		KV        [][2]string      `json:"kv"`
 		Folder    string           `json:"folder"`
 		Level     string           `json:"level"`
+		Approval  *ApprovalRequest `json:"approval"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
 	imgs := collectImages(req.Image, req.Images)
-	if strings.TrimSpace(req.Title) == "" && strings.TrimSpace(req.Body) == "" && len(imgs) == 0 {
+	if strings.TrimSpace(req.Title) == "" && strings.TrimSpace(req.Body) == "" && len(imgs) == 0 && req.Approval == nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "title, body, or image is required"})
 		return
 	}
@@ -873,16 +878,17 @@ func (s *Server) handleJSONPush(w http.ResponseWriter, r *http.Request) {
 		avatar = strings.TrimSpace(req.Icon)
 	}
 	s.dispatchPush(w, r, NewMessageInput{
-		Title:   req.Title,
-		Body:    req.Body,
-		Group:   chID,
-		URL:     req.URL,
-		Images:  imgs,
-		Avatar:  avatar,
-		Buttons: req.Buttons,
-		KV:      req.KV,
-		Folder:  req.Folder,
-		Level:   req.Level,
+		Title:    req.Title,
+		Body:     req.Body,
+		Group:    chID,
+		URL:      req.URL,
+		Images:   imgs,
+		Avatar:   avatar,
+		Buttons:  req.Buttons,
+		KV:       req.KV,
+		Folder:   req.Folder,
+		Level:    req.Level,
+		Approval: req.Approval,
 	})
 }
 
@@ -1015,12 +1021,17 @@ func (s *Server) handleQuickPush(w http.ResponseWriter, r *http.Request) {
 func (s *Server) dispatchPush(w http.ResponseWriter, r *http.Request, in NewMessageInput) {
 	msg, err := s.store.AddMessage(in)
 	if err != nil {
+		if errors.Is(err, ErrInvalidApprovalRequest) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	if s.store.IsChannelMuted(msg.Group) {
 		writeJSON(w, http.StatusOK, PushDeliveryResult{
 			Message:      msg,
+			Approval:     msg.Approval,
 			SkippedMuted: true,
 		})
 		return

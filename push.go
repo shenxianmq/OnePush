@@ -16,13 +16,14 @@ import (
 )
 
 type PushDeliveryResult struct {
-	Message      PushMessage `json:"message"`
-	Total        int         `json:"total"`
-	Sent         int         `json:"sent"`
-	Failed       int         `json:"failed"`
-	Removed      int         `json:"removed"`
-	SkippedMuted bool        `json:"skipped_muted,omitempty"`
-	Errors       []string    `json:"errors,omitempty"`
+	Message      PushMessage     `json:"message"`
+	Approval     *ApprovalRecord `json:"approval,omitempty"`
+	Total        int             `json:"total"`
+	Sent         int             `json:"sent"`
+	Failed       int             `json:"failed"`
+	Removed      int             `json:"removed"`
+	SkippedMuted bool            `json:"skipped_muted,omitempty"`
+	Errors       []string        `json:"errors,omitempty"`
 }
 
 type pushWirePayload struct {
@@ -190,8 +191,9 @@ func NewPushSender(store *Store, subject string) *PushSender {
 func (p *PushSender) Broadcast(ctx context.Context, msg PushMessage) PushDeliveryResult {
 	subs := p.store.ListSubscriptions()
 	res := PushDeliveryResult{
-		Message: msg,
-		Total:   len(subs),
+		Message:  msg,
+		Approval: msg.Approval,
+		Total:    len(subs),
 	}
 	if len(subs) == 0 {
 		return res
@@ -202,6 +204,19 @@ func (p *PushSender) Broadcast(ctx context.Context, msg PushMessage) PushDeliver
 		firstImg = msg.Images[0]
 	}
 	wireBody := formatLockScreenBody(msg.Body, len(msg.Images))
+	if msg.Approval != nil && strings.TrimSpace(msg.Body) == "" && len(msg.KV) > 0 {
+		kvParts := make([]string, 0, len(msg.KV))
+		for _, pair := range msg.KV {
+			if pair[0] != "" && pair[1] != "" {
+				kvParts = append(kvParts, pair[0]+": "+pair[1])
+			} else if pair[1] != "" {
+				kvParts = append(kvParts, pair[1])
+			}
+		}
+		if len(kvParts) > 0 {
+			wireBody = formatLockScreenBody("[待审批] "+strings.Join(kvParts, " · "), len(msg.Images))
+		}
+	}
 
 	payloadBytes, err := json.Marshal(pushWirePayload{
 		ID:          msg.ID,

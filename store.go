@@ -52,19 +52,21 @@ type ChannelConfigPatch struct {
 }
 
 type PushMessage struct {
-	ID        string           `json:"id"`
-	Title     string           `json:"title"`
-	Body      string           `json:"body"`
-	Group     string           `json:"group,omitempty"`
-	URL       string           `json:"url,omitempty"`
-	Images    []string         `json:"images,omitempty"`
-	Avatar    string           `json:"avatar,omitempty"`
-	Buttons   [][]InlineButton `json:"buttons,omitempty"`
-	KV        [][2]string      `json:"kv,omitempty"`
-	Folder    string           `json:"folder,omitempty"`
-	Level     string           `json:"level,omitempty"`
-	Read      bool             `json:"read,omitempty"`
-	CreatedAt time.Time        `json:"created_at"`
+	ID         string           `json:"id"`
+	Title      string           `json:"title"`
+	Body       string           `json:"body"`
+	Group      string           `json:"group,omitempty"`
+	URL        string           `json:"url,omitempty"`
+	Images     []string         `json:"images,omitempty"`
+	Avatar     string           `json:"avatar,omitempty"`
+	Buttons    [][]InlineButton `json:"buttons,omitempty"`
+	KV         [][2]string      `json:"kv,omitempty"`
+	Folder     string           `json:"folder,omitempty"`
+	Level      string           `json:"level,omitempty"`
+	ApprovalID string           `json:"approval_id,omitempty"`
+	Approval   *ApprovalRecord  `json:"approval,omitempty"`
+	Read       bool             `json:"read,omitempty"`
+	CreatedAt  time.Time        `json:"created_at"`
 }
 
 type persistedState struct {
@@ -73,6 +75,7 @@ type persistedState struct {
 	APIToken        string                   `json:"api_token"`
 	Subscriptions   []DeviceSubscription     `json:"subscriptions"`
 	Messages        []PushMessage            `json:"messages"`
+	Approvals       []ApprovalRecord         `json:"approvals,omitempty"`
 	// MutedChannels maps normalized channel name -> unix timestamp until unmuted (0 = permanent).
 	MutedChannels map[string]int64         `json:"muted_channels,omitempty"`
 	ChannelMeta   map[string]ChannelConfig `json:"channel_meta,omitempty"`
@@ -83,16 +86,19 @@ type persistedState struct {
 }
 
 type Store struct {
-	mu           sync.RWMutex
-	path         string
-	tokenOverride string
-	state        persistedState
+	mu              sync.RWMutex
+	path            string
+	tokenOverride   string
+	state           persistedState
+	approvalWaiters map[string][]chan struct{}
+	nowFunc         func() time.Time
 }
 
 func LoadOrCreateStore(path string, tokenOverride string) (*Store, bool, error) {
 	s := &Store{
-		path:          path,
-		tokenOverride: strings.TrimSpace(tokenOverride),
+		path:            path,
+		tokenOverride:   strings.TrimSpace(tokenOverride),
+		approvalWaiters: make(map[string][]chan struct{}),
 	}
 
 	raw, err := os.ReadFile(path)
@@ -264,16 +270,17 @@ func (s *Store) ListSubscriptions() []DeviceSubscription {
 }
 
 type NewMessageInput struct {
-	Title   string
-	Body    string
-	Group   string
-	URL     string
-	Images  []string
-	Avatar  string
-	Buttons [][]InlineButton
-	KV      [][2]string
-	Folder  string
-	Level   string
+	Title    string
+	Body     string
+	Group    string
+	URL      string
+	Images   []string
+	Avatar   string
+	Buttons  [][]InlineButton
+	KV       [][2]string
+	Folder   string
+	Level    string
+	Approval *ApprovalRequest
 }
 
 func isSafeMediaURL(raw string) bool {
@@ -376,39 +383,94 @@ func (s *Store) AddMessage(in NewMessageInput) (PushMessage, error) {
 	if level != "alert" {
 		level = ""
 	}
+	var (
+		hasApproval  bool
+		approvalSpec normalizedApprovalSpec
+		approvalID   string
+	)
+	if in.Approval != nil {
+		spec, specErr := normalizeApprovalRequest(in.Approval)
+		if specErr != nil {
+			return PushMessage{}, specErr
+		}
+		aid, aidErr := randomHex(8)
+		if aidErr != nil {
+			return PushMessage{}, aidErr
+		}
+		hasApproval = true
+		approvalSpec = spec
+		approvalID = "apr_" + aid
+	}
+
+	now := s.nowUTC()
 	msg := PushMessage{
-		ID:        id,
-		Title:     strings.TrimSpace(in.Title),
-		Body:      strings.TrimSpace(in.Body),
-		Group:     strings.TrimSpace(in.Group),
-		URL:       strings.TrimSpace(in.URL),
-		Images:    cleanImages,
-		Avatar:    cleanAvatar,
-		Buttons:   cleanButtons,
-		KV:        cleanKV,
-		Folder:    strings.TrimSpace(in.Folder),
-		Level:     level,
-		CreatedAt: time.Now().UTC(),
+		ID:         id,
+		Title:      strings.TrimSpace(in.Title),
+		Body:       strings.TrimSpace(in.Body),
+		Group:      strings.TrimSpace(in.Group),
+		URL:        strings.TrimSpace(in.URL),
+		Images:     cleanImages,
+		Avatar:     cleanAvatar,
+		Buttons:    cleanButtons,
+		KV:         cleanKV,
+		Folder:     strings.TrimSpace(in.Folder),
+		Level:      level,
+		ApprovalID: approvalID,
+		CreatedAt:  now,
 	}
 	if msg.Title == "" {
-		if len(msg.Images) > 0 && msg.Body == "" {
+		if hasApproval {
+			msg.Title = "审批请求"
+		} else if len(msg.Images) > 0 && msg.Body == "" {
 			msg.Title = "图片消息"
 		} else {
 			msg.Title = "新通知"
 		}
 	}
 
+	var createdApproval *ApprovalRecord
+	if hasApproval {
+		rec := ApprovalRecord{
+			ID:             approvalID,
+			MessageID:      msg.ID,
+			Channel:        normalizeChannelKey(msg.Group),
+			Status:         ApprovalStatusPending,
+			Options:        approvalSpec.Options,
+			RequireConfirm: approvalSpec.RequireConfirm,
+			ConfirmTitle:   approvalSpec.ConfirmTitle,
+			ConfirmBody:    approvalSpec.ConfirmBody,
+			RiskLevel:      approvalSpec.RiskLevel,
+			Meta:           approvalSpec.Meta,
+			CreatedAt:      now,
+			ExpiresAt:      now.Add(time.Duration(approvalSpec.TTLSeconds) * time.Second),
+		}
+		createdApproval = &rec
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	prev := append([]PushMessage(nil), s.state.Messages...)
+	prevMsgs := append([]PushMessage(nil), s.state.Messages...)
+	prevApprovals := append([]ApprovalRecord(nil), s.state.Approvals...)
+
 	s.state.Messages = append([]PushMessage{msg}, s.state.Messages...)
 	if len(s.state.Messages) > maxStoredMessages {
 		s.state.Messages = s.state.Messages[:maxStoredMessages]
 	}
+	if createdApproval != nil {
+		s.state.Approvals = append([]ApprovalRecord{*createdApproval}, s.state.Approvals...)
+		if len(s.state.Approvals) > maxStoredApprovals {
+			s.state.Approvals = s.state.Approvals[:maxStoredApprovals]
+		}
+	}
 	if err := s.saveLocked(); err != nil {
-		s.state.Messages = prev
+		s.state.Messages = prevMsgs
+		s.state.Approvals = prevApprovals
 		return PushMessage{}, err
+	}
+	if createdApproval != nil {
+		cp := cloneApproval(*createdApproval)
+		msg.Approval = &cp
 	}
 	return msg, nil
 }
@@ -760,9 +822,7 @@ func (s *Store) MarkMessageRead(id string) (bool, error) {
 func (s *Store) ListMessages() []PushMessage {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]PushMessage, len(s.state.Messages))
-	copy(out, s.state.Messages)
-	return out
+	return s.attachApprovalsLocked(s.state.Messages)
 }
 
 func (s *Store) DeleteMessage(id string) (bool, error) {
