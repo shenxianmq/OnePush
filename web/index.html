@@ -535,6 +535,64 @@
   .tg-kb-btn:last-child { border-bottom-right-radius: 14px; }
   .tg-kb-btn:active { background: var(--inline-active); }
 
+  /* Structured KV Table & Native Interactive Approval Card */
+  .tg-kv-list {
+    margin-top: 8px; padding: 7px 10px; border-radius: 10px;
+    background: var(--quote-bg);
+    display: flex; flex-direction: column; gap: 5px;
+  }
+  .tg-kv-row {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+    font-size: 13px; line-height: 1.4;
+  }
+  .tg-kv-k { color: var(--text-2); flex-shrink: 0; }
+  .tg-kv-v {
+    color: var(--text); font-weight: 600; text-align: right;
+    word-break: break-word; font-variant-numeric: tabular-nums;
+  }
+  .tg-appr-bar {
+    margin-top: 9px; padding-top: 8px; border-top: 0.5px solid var(--hairline);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    font-size: 12.5px; line-height: 1.3;
+  }
+  .tg-appr-state {
+    display: inline-flex; align-items: center; gap: 6px; font-weight: 600; min-width: 0;
+  }
+  .tg-appr-state.is-pending { color: var(--accent); }
+  .tg-appr-state.is-decided { color: var(--accent); }
+  .tg-appr-state.is-decided.is-rejected { color: var(--text-2); }
+  .tg-appr-state.is-expired { color: var(--text-3); }
+  .tg-appr-dot {
+    width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0;
+  }
+  .tg-appr-meta {
+    color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; flex-shrink: 0;
+  }
+  .tg-appr-cd {
+    font-weight: 600; color: var(--text-2); font-variant-numeric: tabular-nums;
+  }
+  .tg-appr-cd.is-urgent { color: var(--danger); }
+  .tg-appr-kb {
+    width: 100%; padding-left: 51px; display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap;
+  }
+  .tg-appr-btn {
+    flex: 1; min-width: 96px; height: 40px; border-radius: 12px;
+    font-size: 14px; font-weight: 600; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 12px;
+    transition: background-color 0.14s ease, opacity 0.14s ease, transform 0.12s ease;
+  }
+  .tg-appr-btn.is-primary {
+    background: var(--accent); color: var(--on-accent); border: none;
+  }
+  .tg-appr-btn.is-danger {
+    background: var(--inline-bg); color: var(--danger); border: 0.5px solid var(--hairline);
+  }
+  .tg-appr-btn.is-default {
+    background: var(--inline-bg); color: var(--text); border: 0.5px solid var(--hairline);
+  }
+  .tg-appr-btn:active:not(:disabled) { transform: scale(0.98); opacity: 0.88; }
+  .tg-appr-btn:disabled { opacity: 0.52; cursor: default; pointer-events: none; }
+
   /* ===================== MARKDOWNV2 & ANTI-CROP MEDIA ===================== */
   .media-grid {
     display: grid; gap: 2px; overflow: hidden; background: var(--chat-bg);
@@ -1000,6 +1058,9 @@
     .tg-folder-tab:not(.active):hover { color: var(--text); }
     .ch-menu-item:hover, .ctx-item:not(.is-disabled):hover { background: var(--surface-2); }
     .tg-kb-btn:hover { background: var(--inline-active); }
+    .tg-appr-btn.is-danger:not(:disabled):hover,
+    .tg-appr-btn.is-default:not(:disabled):hover { background: var(--inline-active); }
+    .tg-appr-btn.is-primary:not(:disabled):hover { opacity: 0.92; }
     .dlg-btn:not(.primary):not(.danger):not(.muted):hover,
     .dlg-close-btn:hover,
     .tok-act-btn:not(.danger):hover,
@@ -1342,7 +1403,7 @@
 <div class="dialog-layer" id="confirm-dlg" role="dialog" aria-modal="true" aria-labelledby="confirm-dlg-title" inert>
   <div class="dialog-card" style="max-width:308px;">
     <div class="dialog-head"><span id="confirm-dlg-title">确认操作</span></div>
-    <div class="dialog-body" id="confirm-dlg-body" style="padding-top:0;color:var(--text-2);font-size:14px;line-height:1.5;"></div>
+    <div class="dialog-body" id="confirm-dlg-body" style="padding-top:0;color:var(--text-2);font-size:14px;line-height:1.5;white-space:pre-line;"></div>
     <div class="dialog-foot">
       <button type="button" class="dlg-btn" id="confirm-cancel-btn">取消</button>
       <button type="button" class="dlg-btn danger" id="confirm-ok-btn">确认</button>

@@ -136,6 +136,51 @@
     return Object.keys(obj).sort().map((k) => [k, obj[k]]);
   }
 
+  function approvalSigTuple(ap) {
+    if (!ap || !ap.id) return null;
+    return [
+      ap.id,
+      effectiveApprovalStatus(ap),
+      ap.decision || "",
+      ap.decision_label || "",
+      ap.consumed ? 1 : 0,
+      ap.expires_at || "",
+      ap.decided_at || ""
+    ];
+  }
+
+  function effectiveApprovalStatus(ap, nowMs = Date.now()) {
+    if (!ap) return "";
+    if (ap.status === "pending" && ap.expires_at) {
+      const exp = Date.parse(ap.expires_at);
+      if (Number.isFinite(exp) && exp <= nowMs) return "expired";
+    }
+    return ap.status || "";
+  }
+
+  function formatCountdownSec(sec) {
+    const s = Math.max(0, Math.ceil(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  }
+
+  function isRejectDecision(ap) {
+    if (!ap) return false;
+    const dec = String(ap.decision || "").toLowerCase();
+    if (dec === "reject" || dec === "deny" || dec === "cancel" || dec === "decline") return true;
+    const opt = (Array.isArray(ap.options) ? ap.options : []).find((o) => o && o.id === ap.decision);
+    return !!(opt && opt.style === "danger");
+  }
+
+  function formatDecidedLabel(ap) {
+    const raw = String((ap && (ap.decision_label || ap.decision)) || "已处理").trim();
+    if (!raw) return "已处理";
+    if (raw.startsWith("已")) return raw;
+    if (/^(批准|同意|拒绝|驳回|取消|确认|放行|通过)/.test(raw)) return `已${raw}`;
+    return `已选：${raw}`;
+  }
+
   function computeRemoteSnapshotSig(messages, mutedChannels, channelMeta, folders) {
     return JSON.stringify([
       (Array.isArray(messages) ? messages : []).map((m) => [
@@ -148,7 +193,9 @@
         m.created_at || "",
         m.read ? 1 : 0,
         Array.isArray(m.images) ? m.images : [],
-        Array.isArray(m.buttons) ? m.buttons : []
+        Array.isArray(m.buttons) ? m.buttons : [],
+        Array.isArray(m.kv) ? m.kv : [],
+        approvalSigTuple(m.approval)
       ]),
       stableObjEntries(mutedChannels),
       stableObjEntries(channelMeta),
@@ -576,9 +623,17 @@
       if (line) out.push(line);
     }
     const raw = out.join(" ").replace(/\s+/g, " ").trim();
-    if (raw) return raw;
-    if (msg.images && msg.images.length) return `[${msg.images.length} 张图片]`;
-    return msg.title || "新通知";
+    const apPrefix = (() => {
+      if (!msg.approval || !msg.approval.id) return "";
+      const st = effectiveApprovalStatus(msg.approval);
+      if (st === "pending") return "[待审批] ";
+      if (st === "decided") return `[${formatDecidedLabel(msg.approval)}] `;
+      if (st === "expired") return "[已过期] ";
+      return "";
+    })();
+    if (raw) return apPrefix + raw;
+    if (msg.images && msg.images.length) return apPrefix + `[${msg.images.length} 张图片]`;
+    return apPrefix + (msg.title || "新通知");
   }
 
   function flattenButtons(msg) {
@@ -848,15 +903,72 @@
     return body || title || "";
   }
 
+  function renderKVList(kv) {
+    if (!Array.isArray(kv) || !kv.length) return "";
+    const rows = kv
+      .filter((pair) => Array.isArray(pair) && (String(pair[0] || "").trim() || String(pair[1] || "").trim()))
+      .map((pair) => `<div class="tg-kv-row"><span class="tg-kv-k">${esc(pair[0] || "")}</span><span class="tg-kv-v">${esc(pair[1] || "")}</span></div>`)
+      .join("");
+    return rows ? `<div class="tg-kv-list">${rows}</div>` : "";
+  }
+
+  function renderApprovalStatusBar(ap) {
+    if (!ap || !ap.id) return "";
+    const st = effectiveApprovalStatus(ap);
+    if (st === "pending") {
+      const remSec = ap.expires_at ? Math.max(0, (Date.parse(ap.expires_at) - Date.now()) / 1000) : 0;
+      const urgent = remSec <= 30;
+      return `
+        <div class="tg-appr-bar" data-appr-bar="${esc(ap.id)}">
+          <span class="tg-appr-state is-pending"><span class="tg-appr-dot" aria-hidden="true"></span>待审批</span>
+          <span class="tg-appr-meta">剩余 <span class="tg-appr-cd ${urgent ? "is-urgent" : ""}" data-appr-countdown="${esc(ap.id)}" data-expires-at="${esc(ap.expires_at || "")}">${formatCountdownSec(remSec)}</span></span>
+        </div>`;
+    }
+    if (st === "decided") {
+      const rejected = isRejectDecision(ap);
+      const iconSvg = rejected
+        ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`
+        : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`;
+      const timeMeta = [ap.decided_at ? formatTime(ap.decided_at) : "", ap.consumed ? "已核销" : ""].filter(Boolean).join(" · ");
+      return `
+        <div class="tg-appr-bar" data-appr-bar="${esc(ap.id)}">
+          <span class="tg-appr-state is-decided ${rejected ? "is-rejected" : ""}">${iconSvg}${esc(formatDecidedLabel(ap))}</span>
+          <span class="tg-appr-meta">${esc(timeMeta)}</span>
+        </div>`;
+    }
+    return `
+      <div class="tg-appr-bar" data-appr-bar="${esc(ap.id)}">
+        <span class="tg-appr-state is-expired"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>已过期</span>
+        <span class="tg-appr-meta">超时未处理</span>
+      </div>`;
+  }
+
+  const submittingApprovals = new Map(); // approvalId -> optionId
+
+  function renderApprovalActions(ap) {
+    if (!ap || !ap.id || effectiveApprovalStatus(ap) !== "pending") return "";
+    const opts = Array.isArray(ap.options) ? ap.options : [];
+    if (!opts.length) return "";
+    const busyOpt = submittingApprovals.get(ap.id) || "";
+    const isBusy = !!busyOpt;
+    return `<div class="tg-appr-kb" data-appr-actions="${esc(ap.id)}">${opts.map((opt) => {
+      const style = opt.style === "primary" ? "primary" : (opt.style === "danger" ? "danger" : "default");
+      const text = busyOpt === opt.id ? "提交中…" : opt.label;
+      return `<button type="button" class="tg-appr-btn is-${style}" data-appr-id="${esc(ap.id)}" data-appr-opt="${esc(opt.id)}" ${isBusy ? "disabled" : ""}>${esc(text)}</button>`;
+    }).join("")}</div>`;
+  }
+
   function renderMsgBody(msg, timeStr = "") {
     const md = messageMarkdownSource(msg);
     const otp = extractOTP(`${msg.title || ""}\n${msg.body || ""}`);
     const isLong = md.length > 110 || md.split("\n").length > 5;
     const clamped = state.prefs.clampLong && isLong && !state.expandedMsgs.has(msg.id);
     const hasExpandBtn = state.prefs.clampLong && isLong;
+    const kvHtml = renderKVList(msg.kv);
+    const apprBarHtml = renderApprovalStatusBar(msg.approval);
     let bodyHtml = md ? renderMarkdown(md, otp) : "";
     let inlineTime = false;
-    if (bodyHtml && !hasExpandBtn && timeStr) {
+    if (bodyHtml && !hasExpandBtn && !kvHtml && !apprBarHtml && timeStr) {
       if (/<\/p>$/.test(bodyHtml)) {
         bodyHtml = bodyHtml.replace(/<\/p>$/, `<span class="tg-time-spacer" aria-hidden="true"></span></p>`);
         inlineTime = true;
@@ -870,6 +982,8 @@
       html: `
       ${bodyHtml ? `<div class="md-body ${clamped ? "clamped" : ""}">${bodyHtml}</div>` : ""}
       ${hasExpandBtn ? `<button class="md-expand" data-toggle-expand="${esc(msg.id)}">${clamped ? "展开全文" : "收起"}</button>` : ""}
+      ${kvHtml}
+      ${apprBarHtml}
     `
     };
   }
@@ -939,7 +1053,12 @@
       }
       throw new Error(data.error || "unauthorized");
     }
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
     return data;
   }
 
@@ -2030,6 +2149,7 @@
               </div>
             </div>
           </div>
+          ${renderApprovalActions(m.approval)}
           ${btns.length ? `<div class="tg-inline-kb">${btns.map((b) => {
             if (b.kind === "link" && toSafariExternalUrl(b.url)) {
               const safeUrl = String(b.url).trim();
@@ -2049,7 +2169,17 @@
       g: ch.gradIndex,
       clamp: state.prefs.clampLong,
       exp: [...state.expandedMsgs].sort(),
-      msgs: chronological.map((m) => [m.id, m.created_at, m.title || "", m.body || "", m.avatar || "", (m.images || []).length])
+      busy: [...submittingApprovals.entries()].sort(),
+      msgs: chronological.map((m) => [
+        m.id,
+        m.created_at,
+        m.title || "",
+        m.body || "",
+        m.avatar || "",
+        (m.images || []).length,
+        Array.isArray(m.kv) ? m.kv : [],
+        approvalSigTuple(m.approval)
+      ])
     });
 
     if (chatSig !== state.lastChatSig) {
@@ -2113,6 +2243,14 @@
         if (openExternalUrlInIOSStandalone(rawUrl)) {
           e.preventDefault();
         }
+      };
+    });
+    canvas.querySelectorAll("[data-appr-id][data-appr-opt]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const apprId = btn.dataset.apprId || "";
+        const optId = btn.dataset.apprOpt || "";
+        handleApprovalButtonClick(apprId, optId);
       };
     });
     canvas.querySelectorAll("[data-inline-btn]").forEach((btn) => {
@@ -3173,6 +3311,135 @@
     }
   };
 
+  function findMessageByApprovalId(approvalId) {
+    return state.messages.find((m) => m && m.approval && m.approval.id === approvalId) || null;
+  }
+
+  function applyUpdatedApproval(updatedApproval) {
+    if (!updatedApproval || !updatedApproval.id) return false;
+    let changed = false;
+    for (const m of state.messages) {
+      if (m && (m.approval_id === updatedApproval.id || (m.approval && m.approval.id === updatedApproval.id))) {
+        m.approval_id = updatedApproval.id;
+        m.approval = updatedApproval;
+        changed = true;
+      }
+    }
+    if (changed) {
+      saveCache();
+      render();
+    }
+    return changed;
+  }
+
+  function buildApprovalConfirmBody(msg, ap, opt) {
+    if (ap.confirm_body) return ap.confirm_body;
+    const parts = [];
+    if (msg && msg.title) parts.push(msg.title);
+    if (msg && Array.isArray(msg.kv) && msg.kv.length) {
+      const kvText = msg.kv
+        .filter((p) => Array.isArray(p) && p[0] && p[1])
+        .slice(0, 3)
+        .map((p) => `${p[0]} ${p[1]}`)
+        .join(" · ");
+      if (kvText) parts.push(kvText);
+    }
+    if (parts.length) return `${parts.join("\n")}\n确认执行「${opt.label}」？`;
+    return `确认执行「${opt.label}」？提交后不可撤销。`;
+  }
+
+  async function submitApprovalDecision(approvalId, optionId) {
+    if (!approvalId || !optionId || submittingApprovals.has(approvalId)) return;
+    submittingApprovals.set(approvalId, optionId);
+    render();
+    try {
+      const res = await api(`/api/approvals/${encodeURIComponent(approvalId)}/decide`, {
+        method: "POST",
+        json: { decision: optionId }
+      });
+      submittingApprovals.delete(approvalId);
+      if (res && res.approval) {
+        applyUpdatedApproval(res.approval);
+        showToast(formatDecidedLabel(res.approval));
+      } else {
+        await fetchMessages(true, { force: true });
+      }
+    } catch (err) {
+      submittingApprovals.delete(approvalId);
+      if (err && err.data && err.data.approval) {
+        applyUpdatedApproval(err.data.approval);
+      } else {
+        render();
+      }
+      if (err && err.data && err.data.code === "expired") {
+        showToast("该审批已过期");
+      } else if (err && err.data && err.data.code === "already_decided") {
+        showToast("该审批已在其他设备处理");
+      } else if (err && err.message !== "unauthorized") {
+        showToast(err.message || "提交审批失败");
+      }
+    }
+  }
+
+  function handleApprovalButtonClick(approvalId, optionId) {
+    if (submittingApprovals.has(approvalId)) return;
+    const msg = findMessageByApprovalId(approvalId);
+    const ap = msg && msg.approval;
+    if (!ap) return;
+    if (effectiveApprovalStatus(ap) !== "pending") {
+      render();
+      showToast("该审批已结束");
+      return;
+    }
+    const opt = (Array.isArray(ap.options) ? ap.options : []).find((o) => o && o.id === optionId);
+    if (!opt) return;
+
+    const needsConfirm = !!opt.confirm;
+    if (!needsConfirm) {
+      submitApprovalDecision(approvalId, optionId);
+      return;
+    }
+    openConfirmDialog({
+      title: ap.confirm_title || `确认${opt.label}`,
+      body: buildApprovalConfirmBody(msg, ap, opt),
+      okText: opt.label,
+      okDanger: opt.style === "danger",
+      onConfirm: () => submitApprovalDecision(approvalId, optionId)
+    });
+  }
+
+  function hasPendingApproval() {
+    const now = Date.now();
+    return state.messages.some((m) => m && m.approval && effectiveApprovalStatus(m.approval, now) === "pending");
+  }
+
+  function tickApprovalCountdowns() {
+    if (document.hidden || !state.authReady) return;
+    const nodes = document.querySelectorAll("[data-appr-countdown]");
+    if (!nodes.length) return;
+    const now = Date.now();
+    let anyJustExpired = false;
+    nodes.forEach((el) => {
+      const expStr = el.dataset.expiresAt || "";
+      const exp = Date.parse(expStr);
+      if (!Number.isFinite(exp)) return;
+      const remSec = (exp - now) / 1000;
+      if (remSec <= 0) {
+        anyJustExpired = true;
+        if (el.textContent !== "00:00") el.textContent = "00:00";
+        el.classList.add("is-urgent");
+      } else {
+        const nextText = formatCountdownSec(remSec);
+        if (el.textContent !== nextText) el.textContent = nextText;
+        el.classList.toggle("is-urgent", remSec <= 30);
+      }
+    });
+    if (anyJustExpired) {
+      render();
+      fetchMessages(true);
+    }
+  }
+
   // ===================== MASKLESS CONFIRM & CONTEXT DIALOGS =====================
   let confirmDialogAction = null;
   function closeConfirmDlg() {
@@ -3782,6 +4049,12 @@
   setInterval(() => {
     if (state.authReady && !document.hidden && !$("auth-gate")?.classList.contains("open")) fetchMessages(true);
   }, 20000);
+  setInterval(tickApprovalCountdowns, 1000);
+  setInterval(() => {
+    if (state.authReady && !document.hidden && !$("auth-gate")?.classList.contains("open") && hasPendingApproval()) {
+      fetchMessages(true);
+    }
+  }, 4000);
 
   // Boot
   initNavHistory();
