@@ -165,12 +165,19 @@
     return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
   }
 
+  function isRejectOption(opt) {
+    if (!opt) return false;
+    const id = String(opt.id || "").toLowerCase();
+    if (id === "reject" || id === "deny" || id === "cancel" || id === "decline") return true;
+    return opt.style === "danger";
+  }
+
   function isRejectDecision(ap) {
     if (!ap) return false;
     const dec = String(ap.decision || "").toLowerCase();
     if (dec === "reject" || dec === "deny" || dec === "cancel" || dec === "decline") return true;
     const opt = (Array.isArray(ap.options) ? ap.options : []).find((o) => o && o.id === ap.decision);
-    return !!(opt && opt.style === "danger");
+    return isRejectOption(opt);
   }
 
   function formatDecidedLabel(ap) {
@@ -912,7 +919,7 @@
     return rows ? `<div class="tg-kv-list">${rows}</div>` : "";
   }
 
-  function renderApprovalStatusBar(ap) {
+  function renderApprovalStatusBar(ap, msgTimeStr = "") {
     if (!ap || !ap.id) return "";
     const st = effectiveApprovalStatus(ap);
     if (st === "pending") {
@@ -929,11 +936,15 @@
       const iconSvg = rejected
         ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`
         : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`;
-      const timeMeta = [ap.decided_at ? formatTime(ap.decided_at) : "", ap.consumed ? "已核销" : ""].filter(Boolean).join(" · ");
+      const decidedTime = ap.decided_at ? formatTime(ap.decided_at) : "";
+      const timePart = decidedTime && decidedTime !== msgTimeStr
+        ? (decidedTime === "刚刚" ? "刚刚处理" : `处理于 ${decidedTime}`)
+        : "";
+      const timeMeta = [timePart, ap.consumed ? "已核销" : ""].filter(Boolean).join(" · ");
       return `
         <div class="tg-appr-bar" data-appr-bar="${esc(ap.id)}">
           <span class="tg-appr-state is-decided ${rejected ? "is-rejected" : ""}">${iconSvg}${esc(formatDecidedLabel(ap))}</span>
-          <span class="tg-appr-meta">${esc(timeMeta)}</span>
+          ${timeMeta ? `<span class="tg-appr-meta">${esc(timeMeta)}</span>` : ""}
         </div>`;
     }
     return `
@@ -945,13 +956,25 @@
 
   const submittingApprovals = new Map(); // approvalId -> optionId
 
+  function approvalOptionRank(opt) {
+    if (isRejectOption(opt)) return 0;
+    if (opt && opt.style === "primary") return 2;
+    const id = String((opt && opt.id) || "").toLowerCase();
+    if (id === "approve" || id === "confirm" || id === "allow" || id === "accept") return 2;
+    return 1;
+  }
+
   function renderApprovalActions(ap) {
     if (!ap || !ap.id || effectiveApprovalStatus(ap) !== "pending") return "";
     const opts = Array.isArray(ap.options) ? ap.options : [];
     if (!opts.length) return "";
+    const orderedOpts = opts
+      .map((opt, idx) => ({ opt, idx, rank: approvalOptionRank(opt) }))
+      .sort((a, b) => (a.rank - b.rank) || (a.idx - b.idx))
+      .map((x) => x.opt);
     const busyOpt = submittingApprovals.get(ap.id) || "";
     const isBusy = !!busyOpt;
-    return `<div class="tg-appr-kb" data-appr-actions="${esc(ap.id)}">${opts.map((opt) => {
+    return `<div class="tg-appr-kb" data-appr-actions="${esc(ap.id)}">${orderedOpts.map((opt) => {
       const style = opt.style === "primary" ? "primary" : (opt.style === "danger" ? "danger" : "default");
       const text = busyOpt === opt.id ? "提交中…" : opt.label;
       return `<button type="button" class="tg-appr-btn is-${style}" data-appr-id="${esc(ap.id)}" data-appr-opt="${esc(opt.id)}" ${isBusy ? "disabled" : ""}>${esc(text)}</button>`;
@@ -965,7 +988,7 @@
     const clamped = state.prefs.clampLong && isLong && !state.expandedMsgs.has(msg.id);
     const hasExpandBtn = state.prefs.clampLong && isLong;
     const kvHtml = renderKVList(msg.kv);
-    const apprBarHtml = renderApprovalStatusBar(msg.approval);
+    const apprBarHtml = renderApprovalStatusBar(msg.approval, timeStr);
     let bodyHtml = md ? renderMarkdown(md, otp) : "";
     let inlineTime = false;
     if (bodyHtml && !hasExpandBtn && !kvHtml && !apprBarHtml && timeStr) {
