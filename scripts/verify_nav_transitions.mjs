@@ -822,6 +822,74 @@ async function main() {
     assert.equal(t12ServerUnread, 0, `T12: Server still has ${t12ServerUnread} unread message(s) in Alpha after viewing`);
     results.push({ name: "T12 active-chat live incoming message auto-read", t12Immediate, t12Settled, t12ServerUnread, ...(await readProbeSnapshot(page)) });
 
+    // ------------------------------------------------------------------
+    // TEST 13: iOS Standalone PWA uses replaceState only (zero pushState/history.back)
+    // and handles left-edge swipe (x=8) in JS so iOS 26 native swipe can never land on about:blank
+    // ------------------------------------------------------------------
+    const iosPage = await openTab(cdp, `${baseUrl}/`);
+    await iosPage.send("Emulation.setUserAgentOverride", {
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
+    });
+    await iosPage.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `Object.defineProperty(window.navigator, "standalone", { value: true, configurable: true });`
+    });
+    await iosPage.send("Page.navigate", { url: `${baseUrl}/` });
+    await iosPage.waitFor(`() => document.querySelectorAll('.tg-chat-row[data-open-chat]').length >= 2`);
+    await installProbes(iosPage);
+    await sleep(300);
+
+    await iosPage.eval(`(() => {
+      window.__iosHistCounts = { push: 0, back: 0, replace: 0 };
+      const origPush = history.pushState.bind(history);
+      const origBack = history.back.bind(history);
+      const origReplace = history.replaceState.bind(history);
+      history.pushState = (...a) => { window.__iosHistCounts.push++; return origPush(...a); };
+      history.back = (...a) => { window.__iosHistCounts.back++; return origBack(...a); };
+      history.replaceState = (...a) => { window.__iosHistCounts.replace++; return origReplace(...a); };
+    })()`);
+    const t13BaseHistLen = await iosPage.eval(`history.length`);
+
+    await iosPage.eval(`document.querySelector('.tg-chat-row[data-open-chat="Alpha"]').click()`);
+    await iosPage.waitFor(`() => document.getElementById("nav-vp").classList.contains("show-chat")`);
+    await sleep(450);
+
+    // Swipe right from left edge x=8 (inside 36px zone) -> must be handled by JS swipe-back
+    await iosPage.eval(`(() => {
+      const p = document.getElementById("page-chat");
+      p.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 91, pointerType: "touch", clientX: 8, clientY: 320, button: 0 }));
+      p.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 91, pointerType: "touch", clientX: 160, clientY: 322, button: 0 }));
+      p.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 91, pointerType: "touch", clientX: 190, clientY: 322, button: 0 }));
+    })()`);
+    await sleep(450);
+
+    const t13AfterSwipe = await readProbeSnapshot(iosPage);
+    const t13CountsAfterChat = await iosPage.eval(`({ ...window.__iosHistCounts, histLen: history.length })`);
+    assert.equal(t13AfterSwipe.vpClasses.includes("show-chat"), false, "T13: iOS standalone x=8 edge swipe must exit chat");
+    assert.equal(t13AfterSwipe.url, "/", "T13: iOS standalone URL must settle at /");
+    assert.equal(t13CountsAfterChat.push, 0, `T13: iOS standalone must never call history.pushState, got ${t13CountsAfterChat.push}`);
+    assert.equal(t13CountsAfterChat.back, 0, `T13: iOS standalone must never call history.back, got ${t13CountsAfterChat.back}`);
+    assert.equal(t13CountsAfterChat.histLen, t13BaseHistLen, `T13: history.length grew from ${t13BaseHistLen} to ${t13CountsAfterChat.histLen}`);
+    assert.ok(t13CountsAfterChat.replace >= 2, `T13: expected replaceState calls on enter/exit, got ${t13CountsAfterChat.replace}`);
+
+    // Settings -> Tokens -> Back button also stays replaceState-only
+    await iosPage.eval(`document.getElementById("open-settings-btn").click()`);
+    await iosPage.waitFor(`() => document.getElementById("nav-vp").classList.contains("show-settings")`);
+    await sleep(300);
+    await iosPage.eval(`document.getElementById("open-tokens-btn").click()`);
+    await iosPage.waitFor(`() => document.getElementById("nav-vp").classList.contains("show-tokens")`);
+    await sleep(300);
+    await iosPage.eval(`document.getElementById("tok-back-btn").click()`);
+    await sleep(350);
+    await iosPage.eval(`document.getElementById("set-back-btn").click()`);
+    await sleep(350);
+    const t13FinalCounts = await iosPage.eval(`({ ...window.__iosHistCounts, histLen: history.length })`);
+    const t13FinalSnap = await readProbeSnapshot(iosPage);
+    assert.equal(t13FinalCounts.push, 0, "T13: settings/tokens navigation must not call pushState in iOS standalone");
+    assert.equal(t13FinalCounts.back, 0, "T13: settings/tokens back must not call history.back in iOS standalone");
+    assert.equal(t13FinalCounts.histLen, t13BaseHistLen, "T13: history.length must stay constant across all routes");
+    assert.equal(t13FinalSnap.url, "/", "T13: final URL must be /");
+    results.push({ name: "T13 iOS standalone replaceState-only & x=8 left-edge swipe", baseHistLen: t13BaseHistLen, historyLength: t13FinalCounts.histLen, ...t13FinalSnap });
+
     console.log(`ALL ${results.length} REAL CHROMIUM NAVIGATION TESTS PASSED:`);
     for (const r of results) {
       console.log(`- [PASS] ${r.name}:`, JSON.stringify({

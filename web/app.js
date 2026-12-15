@@ -343,6 +343,7 @@
   }
 
   function canNativeEdgeSwipeBack() {
+    if (isIOSStandalone()) return false;
     const hs = window.history.state;
     const top = navStack[navStack.length - 1];
     return navStack.length > 1
@@ -362,6 +363,17 @@
   function commitNavForward(entry) {
     const top = navStack[navStack.length - 1];
     if (navEntryMatches(top, entry)) return;
+    if (isIOSStandalone()) {
+      // iOS 26 Standalone PWA: keep WebKit BackForwardList at length 1 (replaceState only)
+      // so native left-edge swipe can never pop into a stuck about:blank browser bar;
+      // full-width 60fps JS swipe-back handles all edge exits cleanly.
+      const next = { ...entry, nativeBackSafe: false };
+      navStack.push(next);
+      try {
+        window.history.replaceState(buildHistoryState(next, 0), "", navEntryUrl(next));
+      } catch {}
+      return;
+    }
     const next = { ...entry, nativeBackSafe: true };
     if (navExpectedPop) {
       navStack.push(next);
@@ -378,6 +390,15 @@
   function commitNavReplace(entry) {
     const top = navStack[navStack.length - 1];
     if (navEntryMatches(top, entry)) return;
+    if (isIOSStandalone()) {
+      const next = { ...entry, nativeBackSafe: false };
+      if (navStack.length > 0) navStack[navStack.length - 1] = next;
+      else navStack.push(next);
+      try {
+        window.history.replaceState(buildHistoryState(next, 0), "", navEntryUrl(next));
+      } catch {}
+      return;
+    }
     const replaceIdx = navStack.length > 0 ? navStack.length - 1 : 0;
     const preserveSafe = replaceIdx > 0 && Boolean(top && top.nativeBackSafe);
     const next = { ...entry, nativeBackSafe: preserveSafe };
@@ -395,6 +416,20 @@
   }
 
   function commitNavBack(targetEntry) {
+    if (isIOSStandalone()) {
+      const prevIdx = navStack.length - 2;
+      if (prevIdx >= 0 && navEntryMatches(navStack[prevIdx], targetEntry)) {
+        navStack.pop();
+      } else {
+        navStack.length = 0;
+        navStack.push({ ...targetEntry, nativeBackSafe: false });
+      }
+      const cur = navStack[navStack.length - 1] || { ...targetEntry, nativeBackSafe: false };
+      try {
+        window.history.replaceState(buildHistoryState(cur, 0), "", navEntryUrl(cur));
+      } catch {}
+      return;
+    }
     const hs = window.history.state;
     const prevIdx = navStack.length - 2;
     const canPop = prevIdx >= 0
@@ -2737,7 +2772,7 @@
     const u = new URL(window.location.href);
     if (state.prefs.appIcon === "whitepup") u.searchParams.set("icon", "whitepup");
     else u.searchParams.delete("icon");
-    window.history.replaceState({}, "", u.toString());
+    window.history.replaceState(window.history.state || {}, "", u.toString());
     applyThemeAndPalette();
   };
   $("send-test-btn").onclick = () => sendTestPush();
