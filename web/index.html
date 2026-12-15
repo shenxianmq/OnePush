@@ -688,11 +688,12 @@
 
   /* ===================== iOS INSET GROUPED SETTINGS & SUBPAGES ===================== */
   .sub-scroll {
-    flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
-    padding: 8px 16px calc(18px + var(--safe-bottom));
+    flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    padding: 8px 16px calc(24px + var(--safe-bottom));
     display: flex; flex-direction: column; gap: 9px;
     scrollbar-width: none;
   }
+  .sub-scroll > * { flex-shrink: 0; }
   .sub-scroll::-webkit-scrollbar { display: none; }
   .ios-sec-title {
     font-size: 12px; font-weight: 600; color: var(--text-3);
