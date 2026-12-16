@@ -1,8 +1,13 @@
 data/
 simplepush
-onepush
+/onepush
 .DS_Store
 .codegraph/
 .cursor/
 .codex/
 
+android/local.properties
+android/.gradle/
+android/.kotlin/
+android/**/build/
+android/.idea/
