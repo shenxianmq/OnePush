@@ -2347,13 +2347,18 @@
         hadSelOnDown = false;
         if (e.target.closest(interactiveSel)) return;
         if (hadSel || hasActiveSelection() || moved) return;
-        openMsgContextMenu(bubble.dataset.msgBubble);
+        const rect = bubble.getBoundingClientRect();
+        const hasPt = e.clientX !== 0 || e.clientY !== 0;
+        openMsgContextMenu(bubble.dataset.msgBubble, {
+          x: hasPt ? e.clientX : rect.left + rect.width / 2,
+          y: hasPt ? e.clientY : rect.top + rect.height / 2
+        });
       });
       bubble.addEventListener("contextmenu", (e) => {
         if (lastPointerType === "touch") return;
         if (hasActiveSelection()) return;
         e.preventDefault();
-        openMsgContextMenu(bubble.dataset.msgBubble);
+        openMsgContextMenu(bubble.dataset.msgBubble, { x: e.clientX, y: e.clientY });
       });
     });
   }
@@ -3550,7 +3555,33 @@
 
   function openMsgContextMenu(msgId, opts = {}) {
     state.ctxMsgId = msgId;
-    openDialogLayer($("msg-ctx-dlg"), { fromLongPress: !!opts.fromLongPress });
+    const dlg = $("msg-ctx-dlg");
+    const card = dlg?.querySelector(".ctx-card");
+    if (dlg && card && typeof opts.x === "number" && typeof opts.y === "number") {
+      const shell = document.querySelector(".app-shell");
+      const bounds = shell ? shell.getBoundingClientRect() : { left: 0, right: window.innerWidth, top: 0, bottom: window.innerHeight };
+      const menuW = 212;
+      const menuH = card.offsetHeight || 104;
+      const minLeft = bounds.left + 12;
+      const maxLeft = Math.max(minLeft, bounds.right - menuW - 12);
+      const left = Math.max(minLeft, Math.min(maxLeft, opts.x - menuW / 2));
+      const topSafe = bounds.top + 64;
+      const bottomSafe = bounds.bottom - 16;
+      const placeAbove = opts.y - menuH - 12 >= topSafe;
+      const rawTop = placeAbove ? (opts.y - menuH - 12) : (opts.y + 12);
+      const top = Math.max(bounds.top + 12, Math.min(bottomSafe - menuH, rawTop));
+      const originX = Math.max(16, Math.min(menuW - 16, Math.round(opts.x - left)));
+      dlg.classList.add("anchored");
+      card.style.left = `${Math.round(left)}px`;
+      card.style.top = `${Math.round(top)}px`;
+      card.style.transformOrigin = `${originX}px ${placeAbove ? "bottom" : "top"}`;
+    } else if (dlg && card) {
+      dlg.classList.remove("anchored");
+      card.style.left = "";
+      card.style.top = "";
+      card.style.transformOrigin = "";
+    }
+    openDialogLayer(dlg, { fromLongPress: !!opts.fromLongPress });
   }
   const closeMsgCtx = () => {
     closeDialogLayer($("msg-ctx-dlg"));
