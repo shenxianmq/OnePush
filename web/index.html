@@ -21,6 +21,7 @@
     var t = p.theme === "light" ? "light" : (p.theme === "system" && window.matchMedia && !window.matchMedia("(prefers-color-scheme: dark)").matches ? "light" : "dark");
     var root = document.documentElement;
     root.dataset.theme = t;
+    if (window.OneAndroid) root.dataset.android = "";
     var topCol = t === "dark" ? "#000000" : "#ffffff";
     var tc = document.getElementById("meta-theme-color");
     if (tc && tc.getAttribute("content") !== topCol) tc.setAttribute("content", topCol);
@@ -708,7 +709,7 @@
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
     text-align: left; color: var(--text);
   }
-  .ios-row + .ios-row { border-top: 0.5px solid var(--hairline); }
+  .ios-row:not(.switch-server) + .ios-row, html[data-android] .switch-server + .ios-row { border-top: 0.5px solid var(--hairline); }
   button.ios-row:active { background: var(--pressed); }
   .ios-row-col {
     width: 100%; padding: 8px 14px; display: flex; flex-direction: column; gap: 6px;
@@ -866,6 +867,9 @@
     display: none; flex-direction: column; align-items: center; justify-content: center;
     padding: calc(var(--safe-top) + 28px) 24px calc(var(--safe-bottom) + 32px);
   }
+  html[data-android] { --safe-top: 0px; --safe-bottom: 0px; }
+  html:not([data-android]) .switch-server { display: none; }
+  .auth-inner .switch-server { color: var(--text-2); font-size: 14px; }
   .auth-gate.open { display: flex; }
   .auth-inner { width: 100%; max-width: 344px; display: flex; flex-direction: column; gap: 18px; }
   .auth-hero { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-bottom: 6px; }
@@ -1247,6 +1251,7 @@
         </div>
 
         <div class="ios-group">
+          <button type="button" class="ios-row ios-row-title switch-server">切换服务器</button>
           <button type="button" class="ios-row ios-row-danger" id="logout-ask-btn">退出登录</button>
         </div>
       </div>
@@ -1356,6 +1361,7 @@
     </div>
     <div class="form-err" id="auth-err"></div>
     <button type="submit" class="ios-primary-btn full" id="auth-submit-btn">登录</button>
+    <button type="button" class="switch-server">切换服务器</button>
   </form>
 </div>
 

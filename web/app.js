@@ -1,4 +1,5 @@
 (() => {
+  const android = window.OneAndroid;
   const SESSION_KEY = "one_session_token";
   const CACHE_KEY = "one_cache_v3";
   const PREFS_KEY = "one_prefs_v3";
@@ -268,6 +269,7 @@
     const col = isDark ? "#000000" : (state.route === "list" ? "#ffffff" : "#f2f2f7");
     setAttrIfChanged($("meta-theme-color"), "content", col);
     setStylePropIfChanged(document.documentElement, "--top-cap-bg", col);
+    android?.onThemeChanged(isDark ? "dark" : "light", col);
   }
 
   let lastAppliedThemeKey = "";
@@ -1080,6 +1082,7 @@
   }
 
   function hideAuthGate() {
+    android?.onAuthStateChanged(true);
     const gate = $("auth-gate");
     gate.classList.remove("open");
     gate.inert = true;
@@ -1103,6 +1106,7 @@
     let data = {};
     try { data = text ? JSON.parse(text) : {}; } catch {}
     if (res.status === 401) {
+      if (!opts.skipAuthRedirect || path === "/api/config") android?.onAuthStateChanged(false);
       if (!opts.skipAuthRedirect) {
         state.authReady = false;
         state.sessionToken = "";
@@ -1439,7 +1443,8 @@
         }
       });
       await fetchMessages(true, { force: true });
-      showToast(res.sent > 0 ? `已推送至 ${res.sent} 台设备` : "已写入消息流（本机未开启推送）");
+      if (android) showToast("测试消息已发送");
+      else showToast(res.sent > 0 ? `已推送至 ${res.sent} 台设备` : "已写入消息流（本机未开启推送）");
     } catch (err) {
       showToast("测试推送失败：" + err.message);
     } finally {
@@ -2720,10 +2725,10 @@
     const pushBtn = $("push-toggle-btn");
     const pushSub = $("push-status-sub");
     if (pushBtn) {
-      const on = !!state.currentSubscription;
+      const on = android ? android.isPushEnabled() : !!state.currentSubscription;
       pushBtn.classList.toggle("on", on);
       pushBtn.setAttribute("aria-checked", on ? "true" : "false");
-      if (pushSub) pushSub.textContent = on ? "已开启" : "未开启";
+      if (pushSub) pushSub.textContent = on ? (android ? "已开启（常驻通知）" : "已开启") : "未开启";
     }
 
     const unread = totalUnread(buildChannels());
@@ -3527,6 +3532,7 @@
       showToast(err?.message || "退出登录失败，请稍后重试");
       return;
     }
+    android?.onAuthStateChanged(false);
     state.authReady = false;
     state.sessionToken = "";
     state.messages = [];
@@ -4016,7 +4022,7 @@
   bindSwMessages();
 
   async function initServiceWorker() {
-    if (!("serviceWorker" in navigator)) return;
+    if (android || !("serviceWorker" in navigator)) return;
     try {
       const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
       reg.update().catch(() => {});
@@ -4035,6 +4041,7 @@
   }
 
   $("push-toggle-btn").onclick = async () => {
+    if (android) return android.togglePush();
     const btn = $("push-toggle-btn");
     if (!("PushManager" in window) || !("Notification" in window)) {
       showToast("请在 Safari「添加到主屏幕」后开启推送");
@@ -4077,33 +4084,60 @@
     if ($("lightbox")?.classList.contains("open")) {
       if (e.key === "ArrowLeft") { e.preventDefault(); showLightboxIndex(lbIndex - 1); return; }
       if (e.key === "ArrowRight") { e.preventDefault(); showLightboxIndex(lbIndex + 1); return; }
-      if (e.key === "Escape") { e.preventDefault(); closeLightbox(); return; }
     }
-    if (e.key === "Escape") {
-      const hadOverlay = [
-        "ch-menu-pop", "avatar-dlg", "msg-ctx-dlg", "confirm-dlg", "rename-dlg", "folder-ctx-dlg"
-      ].some((id) => $(id)?.classList.contains("open"));
-      if (hadOverlay) {
-        closeChMenu();
-        closeAvDlg();
-        closeMsgCtx();
-        closeConfirmDlg();
-        closeRenameDialog();
-        closeFolderCtx();
-        return;
-      }
-      const ae = document.activeElement;
-      if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA")) {
-        ae.blur();
-        return;
-      }
-      if ($("auth-gate")?.classList.contains("open")) return;
-      if (state.route === "tokens" || state.route === "creds") backToSettings();
-      else if (state.route === "folders") backFromFolders();
-      else if (state.route === "settings") closeSettings();
-      else if (state.route === "chat") closeChat();
-    }
+    if (e.key === "Escape" && handleBack()) e.preventDefault();
   });
+
+  function handleBack() {
+    if ($("lightbox").classList.contains("open")) {
+      closeLightbox();
+      return true;
+    }
+    if (["ch-menu-pop", ...DIALOG_IDS].some((id) => $(id).classList.contains("open"))) {
+      closeChMenu();
+      closeAvDlg();
+      closeMsgCtx();
+      closeConfirmDlg();
+      closeRenameDialog();
+      closeFolderCtx();
+      return true;
+    }
+    const ae = document.activeElement;
+    if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA")) {
+      ae.blur();
+      return true;
+    }
+    if ($("auth-gate").classList.contains("open")) return false;
+    if (state.route === "tokens" || state.route === "creds") backToSettings();
+    else if (state.route === "folders") backFromFolders();
+    else if (state.route === "settings") closeSettings();
+    else if (state.route === "chat") closeChat();
+    else return false;
+    return true;
+  }
+
+  if (android) {
+    const list = $("tg-list-scroll");
+    let pullStart;
+    list.addEventListener("touchstart", (e) => {
+      pullStart = list.scrollTop === 0 && e.touches.length === 1 ? e.touches[0] : null;
+    }, { passive: true });
+    list.addEventListener("touchend", (e) => {
+      if (!pullStart) return;
+      const end = e.changedTouches[0];
+      const dy = end.clientY - pullStart.clientY;
+      if (dy > 90 && dy > Math.abs(end.clientX - pullStart.clientX)) location.reload();
+    });
+    document.querySelectorAll(".switch-server").forEach((btn) => {
+      btn.onclick = () => android.openServerConfig();
+    });
+    window.__oneNativePushStateChanged = syncSettingsUI;
+    window.__oneNativeBack = handleBack;
+    window.__oneNativeOpenTarget = (channel, clickId) => {
+      if (!channel) return fetchMessages(true, { force: true });
+      return openNotificationTarget({ mode: "", channel, clickId, instant: true });
+    };
+  }
 
   function render(opts = {}) {
     applyThemeAndPalette();

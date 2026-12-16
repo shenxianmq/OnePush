@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -27,6 +28,8 @@ import (
 var webAssets embed.FS
 
 type Server struct {
+	pushMu         sync.Mutex
+	events         eventHub
 	store          *Store
 	sender         *PushSender
 	mediaDir       string
@@ -44,6 +47,7 @@ func NewServer(store *Store, sender *PushSender) (*Server, error) {
 	mediaDir := filepath.Join(filepath.Dir(store.path), "media")
 	s := &Server{
 		store:          store,
+		events:         eventHub{clients: make(map[chan string]struct{})},
 		sender:         sender,
 		mediaDir:       mediaDir,
 		mux:            http.NewServeMux(),
@@ -69,6 +73,7 @@ func NewServer(store *Store, sender *PushSender) (*Server, error) {
 	s.mux.HandleFunc("GET /api/config", s.withAuth(s.handleConfig))
 	s.mux.HandleFunc("POST /api/subscribe", s.withAuth(s.handleSubscribe))
 	s.mux.HandleFunc("DELETE /api/subscribe", s.withAuth(s.handleUnsubscribe))
+	s.mux.HandleFunc("GET /api/events", s.withAuth(s.handleEvents))
 	s.mux.HandleFunc("GET /api/messages", s.withAuth(s.handleListMessages))
 	s.mux.HandleFunc("DELETE /api/messages", s.withAuth(s.handleClearMessages))
 	s.mux.HandleFunc("DELETE /api/messages/{id}", s.withAuth(s.handleDeleteMessage))
@@ -1018,8 +1023,21 @@ func (s *Server) handleQuickPush(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) dispatchPush(w http.ResponseWriter, r *http.Request, in NewMessageInput) {
+func (s *Server) storeAndPublish(in NewMessageInput) (PushMessage, pushWirePayload, error) {
+	// Keep the event order identical to /api/messages for reconnect cursors.
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
 	msg, err := s.store.AddMessage(in)
+	if err != nil {
+		return msg, pushWirePayload{}, err
+	}
+	payload := s.sender.payload(msg)
+	s.events.publish(payload)
+	return msg, payload, nil
+}
+
+func (s *Server) dispatchPush(w http.ResponseWriter, r *http.Request, in NewMessageInput) {
+	msg, payload, err := s.storeAndPublish(in)
 	if err != nil {
 		if errors.Is(err, ErrInvalidApprovalRequest) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -1028,7 +1046,7 @@ func (s *Server) dispatchPush(w http.ResponseWriter, r *http.Request, in NewMess
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if s.store.IsChannelMuted(msg.Group) {
+	if payload.Muted {
 		writeJSON(w, http.StatusOK, PushDeliveryResult{
 			Message:      msg,
 			Approval:     msg.Approval,
@@ -1036,7 +1054,7 @@ func (s *Server) dispatchPush(w http.ResponseWriter, r *http.Request, in NewMess
 		})
 		return
 	}
-	res := s.sender.Broadcast(r.Context(), msg)
+	res := s.sender.Broadcast(r.Context(), msg, payload)
 	writeJSON(w, http.StatusOK, res)
 }
 

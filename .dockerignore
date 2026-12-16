@@ -1,0 +1,10 @@
+.git
+data
+android
+docs
+scripts
+onepush
+simplepush
+.DS_Store
+.codex
+.cursor

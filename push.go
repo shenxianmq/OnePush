@@ -27,16 +27,17 @@ type PushDeliveryResult struct {
 }
 
 type pushWirePayload struct {
+	Muted       bool   `json:"muted"`
 	ID          string `json:"id"`
 	Title       string `json:"title"`
 	Body        string `json:"body"`
-	Group       string `json:"group,omitempty"`
-	ChannelID   string `json:"channel_id,omitempty"`
+	Group       string `json:"group"`
+	ChannelID   string `json:"channel_id"`
 	URL         string `json:"url,omitempty"`
-	Image       string `json:"image,omitempty"`
-	Icon        string `json:"icon,omitempty"`
+	Image       string `json:"image"`
+	Icon        string `json:"icon"`
 	Level       string `json:"level,omitempty"`
-	UnreadCount int    `json:"unread_count,omitempty"`
+	UnreadCount int    `json:"unread_count"`
 	CreatedAt   string `json:"created_at"`
 }
 
@@ -188,17 +189,7 @@ func NewPushSender(store *Store, subject string) *PushSender {
 	}
 }
 
-func (p *PushSender) Broadcast(ctx context.Context, msg PushMessage) PushDeliveryResult {
-	subs := p.store.ListSubscriptions()
-	res := PushDeliveryResult{
-		Message:  msg,
-		Approval: msg.Approval,
-		Total:    len(subs),
-	}
-	if len(subs) == 0 {
-		return res
-	}
-
+func (p *PushSender) payload(msg PushMessage) pushWirePayload {
 	firstImg := ""
 	if len(msg.Images) > 0 {
 		firstImg = msg.Images[0]
@@ -218,7 +209,8 @@ func (p *PushSender) Broadcast(ctx context.Context, msg PushMessage) PushDeliver
 		}
 	}
 
-	payloadBytes, err := json.Marshal(pushWirePayload{
+	return pushWirePayload{
+		Muted:       p.store.IsChannelMuted(msg.Group),
 		ID:          msg.ID,
 		Title:       msg.Title,
 		Body:        wireBody,
@@ -229,8 +221,22 @@ func (p *PushSender) Broadcast(ctx context.Context, msg PushMessage) PushDeliver
 		Icon:        p.store.ResolveAvatarURL(msg),
 		Level:       msg.Level,
 		UnreadCount: p.store.UnreadCount(),
-		CreatedAt:   msg.CreatedAt.Format(time.RFC3339),
-	})
+		CreatedAt:   msg.CreatedAt.Format(time.RFC3339Nano),
+	}
+}
+
+func (p *PushSender) Broadcast(ctx context.Context, msg PushMessage, payload pushWirePayload) PushDeliveryResult {
+	subs := p.store.ListSubscriptions()
+	res := PushDeliveryResult{
+		Message:  msg,
+		Approval: msg.Approval,
+		Total:    len(subs),
+	}
+	if len(subs) == 0 {
+		return res
+	}
+
+	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
 		res.Failed = len(subs)
 		res.Errors = []string{fmt.Sprintf("marshal payload: %v", err)}
