@@ -2328,29 +2328,30 @@
       img.onclick = (e) => { e.stopPropagation(); openLightbox(img.dataset.lightbox, img); };
     });
 
-    // Long-press (420ms without scroll) or right-click opens clean centered maskless context menu
+    // Single tap opens clean centered maskless context menu; long-press is reserved for native text selection
     canvas.querySelectorAll("[data-msg-bubble]").forEach((bubble) => {
-      let pressTimer = null, px = 0, py = 0;
-      const clearTimer = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
-      bubble.addEventListener("touchstart", (e) => {
-        if (e.target.closest("a,button,[data-copy],[data-lightbox],[data-spoiler]")) return;
-        const t = e.touches[0];
-        px = t.clientX; py = t.clientY;
-        pressTimer = setTimeout(() => {
-          pressTimer = null;
-          const sel = window.getSelection ? window.getSelection().toString().trim() : "";
-          if (sel) return;
-          openMsgContextMenu(bubble.dataset.msgBubble, { fromLongPress: true });
-        }, 420);
+      let downX = 0, downY = 0, hasDown = false, hadSelOnDown = false, lastPointerType = "";
+      const hasActiveSelection = () => !!(window.getSelection && window.getSelection().toString().trim());
+      const interactiveSel = "a,button,[data-copy],[data-lightbox],[data-spoiler],[data-toggle-expand]";
+      bubble.addEventListener("pointerdown", (e) => {
+        downX = e.clientX;
+        downY = e.clientY;
+        hasDown = true;
+        lastPointerType = e.pointerType || "";
+        hadSelOnDown = hasActiveSelection();
       }, { passive: true });
-      bubble.addEventListener("touchmove", (e) => {
-        if (!pressTimer) return;
-        const t = e.touches[0];
-        if (Math.hypot(t.clientX - px, t.clientY - py) > 10) clearTimer();
-      }, { passive: true });
-      bubble.addEventListener("touchend", clearTimer);
-      bubble.addEventListener("touchcancel", clearTimer);
+      bubble.addEventListener("click", (e) => {
+        const moved = hasDown && Math.hypot(e.clientX - downX, e.clientY - downY) > 10;
+        const hadSel = hadSelOnDown;
+        hasDown = false;
+        hadSelOnDown = false;
+        if (e.target.closest(interactiveSel)) return;
+        if (hadSel || hasActiveSelection() || moved) return;
+        openMsgContextMenu(bubble.dataset.msgBubble);
+      });
       bubble.addEventListener("contextmenu", (e) => {
+        if (lastPointerType === "touch") return;
+        if (hasActiveSelection()) return;
         e.preventDefault();
         openMsgContextMenu(bubble.dataset.msgBubble);
       });

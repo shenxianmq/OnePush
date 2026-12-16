@@ -194,7 +194,7 @@
   .page-chat.dragging {
     box-shadow: -10px 0 32px rgba(0, 0, 0, 0.20);
   }
-  .nav-viewport.show-chat .page-chat { transform: translateX(0); pointer-events: auto; }
+  .nav-viewport.show-chat .page-chat { transform: none; pointer-events: auto; }
 
   .page-settings {
     z-index: 30; background: var(--bg-grouped);
@@ -494,7 +494,6 @@
   .tg-bubble {
     width: 100%; background: var(--bubble-bg); border-radius: 17px;
     box-shadow: var(--bubble-shadow); overflow: hidden;
-    -webkit-touch-callout: none;
     transition: box-shadow 0.25s ease;
   }
   .tg-bubble.has-tail { border-bottom-left-radius: 5px; }
@@ -540,6 +539,7 @@
     margin-top: 8px; padding: 7px 10px; border-radius: 10px;
     background: var(--quote-bg);
     display: flex; flex-direction: column; gap: 5px;
+    user-select: text; -webkit-user-select: text;
   }
   .tg-kv-row {
     display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
