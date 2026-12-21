@@ -16,7 +16,10 @@ import (
 	webpush "github.com/SherClockHolmes/webpush-go"
 )
 
-const maxStoredMessages = 200
+const (
+	maxStoredMessagesPerChannel = 200
+	maxStoredMessagesTotal      = 2000
+)
 
 type DeviceSubscription struct {
 	Endpoint  string    `json:"endpoint"`
@@ -453,10 +456,7 @@ func (s *Store) AddMessage(in NewMessageInput) (PushMessage, error) {
 	prevMsgs := append([]PushMessage(nil), s.state.Messages...)
 	prevApprovals := append([]ApprovalRecord(nil), s.state.Approvals...)
 
-	s.state.Messages = append([]PushMessage{msg}, s.state.Messages...)
-	if len(s.state.Messages) > maxStoredMessages {
-		s.state.Messages = s.state.Messages[:maxStoredMessages]
-	}
+	s.state.Messages = pruneStoredMessages(append([]PushMessage{msg}, s.state.Messages...))
 	if createdApproval != nil {
 		s.state.Approvals = append([]ApprovalRecord{*createdApproval}, s.state.Approvals...)
 		if len(s.state.Approvals) > maxStoredApprovals {
@@ -473,6 +473,28 @@ func (s *Store) AddMessage(in NewMessageInput) (PushMessage, error) {
 		msg.Approval = &cp
 	}
 	return msg, nil
+}
+
+// pruneStoredMessages enforces a per-channel retention cap so one high-volume
+// channel cannot evict low-volume channels, while still bounding total state size.
+func pruneStoredMessages(msgs []PushMessage) []PushMessage {
+	if len(msgs) <= maxStoredMessagesPerChannel {
+		return msgs
+	}
+	counts := make(map[string]int, 16)
+	kept := make([]PushMessage, 0, min(len(msgs), maxStoredMessagesTotal))
+	for _, m := range msgs {
+		key := normalizeChannelKey(m.Group)
+		if counts[key] >= maxStoredMessagesPerChannel {
+			continue
+		}
+		counts[key]++
+		kept = append(kept, m)
+		if len(kept) >= maxStoredMessagesTotal {
+			break
+		}
+	}
+	return kept
 }
 
 func (s *Store) SetChannelMute(channel string, durationHours int) (map[string]int64, error) {

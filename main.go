@@ -27,12 +27,19 @@ import (
 //go:embed web/*
 var webAssets embed.FS
 
+const (
+	maxMediaBytes       = 8 << 20
+	maxStoredMediaFiles = 500
+	maxMirroredImages   = 4
+)
+
 type Server struct {
 	pushMu         sync.Mutex
 	events         eventHub
 	store          *Store
 	sender         *PushSender
 	mediaDir       string
+	mediaClient    *http.Client
 	mux            *http.ServeMux
 	trustedProxies []netip.Prefix
 	loginLimiter   *loginRateLimiter
@@ -50,6 +57,7 @@ func NewServer(store *Store, sender *PushSender) (*Server, error) {
 		events:         eventHub{clients: make(map[chan string]struct{})},
 		sender:         sender,
 		mediaDir:       mediaDir,
+		mediaClient:    &http.Client{Timeout: 5 * time.Second},
 		mux:            http.NewServeMux(),
 		trustedProxies: parseTrustedProxies(os.Getenv("TRUSTED_PROXIES")),
 		loginLimiter:   &loginRateLimiter{maxFails: 5, window: 5 * time.Minute, entries: make(map[string]loginWindow)},
@@ -653,38 +661,11 @@ func (s *Server) handleChannelRead(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "changed": changed})
 }
 
-func (s *Server) handleUploadMedia(w http.ResponseWriter, r *http.Request) {
-	const maxBytes = 8 << 20
-	r.Body = http.MaxBytesReader(w, r.Body, maxBytes+4096)
-
-	var raw []byte
-	var err error
-	ct := strings.ToLower(r.Header.Get("Content-Type"))
-	if strings.Contains(ct, "multipart/form-data") {
-		if err := r.ParseMultipartForm(maxBytes); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid multipart upload"})
-			return
-		}
-		file, _, ferr := r.FormFile("file")
-		if ferr != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing file field"})
-			return
-		}
-		defer file.Close()
-		raw, err = io.ReadAll(io.LimitReader(file, maxBytes+1))
-	} else {
-		raw, err = io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+func (s *Server) saveMediaBytes(raw []byte) (urlPath string, mime string, status int, errMsg string) {
+	if len(raw) == 0 || len(raw) > maxMediaBytes {
+		return "", "", http.StatusBadRequest, "image must be between 1B and 8MB"
 	}
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "read image failed"})
-		return
-	}
-	if len(raw) == 0 || len(raw) > maxBytes {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "image must be between 1B and 8MB"})
-		return
-	}
-
-	mime := http.DetectContentType(raw)
+	mime = http.DetectContentType(raw)
 	ext := ""
 	switch mime {
 	case "image/png":
@@ -696,30 +677,113 @@ func (s *Server) handleUploadMedia(w http.ResponseWriter, r *http.Request) {
 	case "image/gif":
 		ext = ".gif"
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported image type: " + mime})
-		return
+		return "", "", http.StatusBadRequest, "unsupported image type: " + mime
 	}
-
 	if err := os.MkdirAll(s.mediaDir, 0o700); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "create media dir failed"})
-		return
+		return "", "", http.StatusInternalServerError, "create media dir failed"
 	}
 	name, err := randomHex(16)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "generate id failed"})
-		return
+		return "", "", http.StatusInternalServerError, "generate id failed"
 	}
 	filename := name + ext
 	dst := filepath.Join(s.mediaDir, filename)
 	if err := os.WriteFile(dst, raw, 0o600); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "save image failed"})
+		return "", "", http.StatusInternalServerError, "save image failed"
+	}
+	s.pruneOldMedia(maxStoredMediaFiles)
+	return "/media/" + filename, mime, http.StatusOK, ""
+}
+
+func (s *Server) mirrorHTTPImage(ctx context.Context, rawURL string) (string, bool) {
+	u := strings.TrimSpace(rawURL)
+	if !strings.HasPrefix(u, "http://") {
+		return u, false
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, u, nil)
+	if err != nil {
+		return u, false
+	}
+	client := s.mediaClient
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Printf("mirror http image failed: %v", err)
+		return u, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("mirror http image status %d", resp.StatusCode)
+		return u, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxMediaBytes+1))
+	if err != nil || len(raw) == 0 || len(raw) > maxMediaBytes {
+		return u, false
+	}
+	localURL, _, status, _ := s.saveMediaBytes(raw)
+	if status != http.StatusOK {
+		return u, false
+	}
+	return localURL, true
+}
+
+func (s *Server) mirrorHTTPImages(ctx context.Context, imgs []string) []string {
+	if len(imgs) == 0 {
+		return imgs
+	}
+	out := make([]string, len(imgs))
+	mirrored := 0
+	for i, raw := range imgs {
+		if mirrored < maxMirroredImages && strings.HasPrefix(strings.TrimSpace(raw), "http://") {
+			if localURL, ok := s.mirrorHTTPImage(ctx, raw); ok {
+				out[i] = localURL
+				mirrored++
+				continue
+			}
+		}
+		out[i] = raw
+	}
+	return out
+}
+
+func (s *Server) handleUploadMedia(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxMediaBytes+4096)
+
+	var raw []byte
+	var err error
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	if strings.Contains(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(maxMediaBytes); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid multipart upload"})
+			return
+		}
+		file, _, ferr := r.FormFile("file")
+		if ferr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing file field"})
+			return
+		}
+		defer file.Close()
+		raw, err = io.ReadAll(io.LimitReader(file, maxMediaBytes+1))
+	} else {
+		raw, err = io.ReadAll(io.LimitReader(r.Body, maxMediaBytes+1))
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "read image failed"})
 		return
 	}
-	s.pruneOldMedia(120)
+	urlPath, mime, status, errMsg := s.saveMediaBytes(raw)
+	if status != http.StatusOK {
+		writeJSON(w, status, map[string]any{"error": errMsg})
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":   true,
-		"url":  "/media/" + filename,
+		"url":  urlPath,
 		"mime": mime,
 		"size": len(raw),
 	})
@@ -736,9 +800,21 @@ func (s *Server) pruneOldMedia(maxFiles int) {
 			protected[filepath.Base(cfg.AvatarURL)] = struct{}{}
 		}
 	}
+	referenced := map[string]struct{}{}
+	for _, m := range s.store.ListMessages() {
+		for _, img := range m.Images {
+			if strings.HasPrefix(img, "/media/") {
+				referenced[filepath.Base(img)] = struct{}{}
+			}
+		}
+		if strings.HasPrefix(m.Avatar, "/media/") {
+			referenced[filepath.Base(m.Avatar)] = struct{}{}
+		}
+	}
 	type fileAge struct {
 		name string
 		mod  time.Time
+		ref  bool
 	}
 	items := make([]fileAge, 0, len(entries))
 	for _, e := range entries {
@@ -756,12 +832,19 @@ func (s *Server) pruneOldMedia(maxFiles int) {
 		if ierr != nil {
 			continue
 		}
-		items = append(items, fileAge{name: name, mod: info.ModTime()})
+		_, isRef := referenced[name]
+		items = append(items, fileAge{name: name, mod: info.ModTime(), ref: isRef})
 	}
 	if len(items) <= maxFiles {
 		return
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].mod.After(items[j].mod) })
+	// Keep referenced media ahead of unreferenced orphans; within each tier keep newest.
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].ref != items[j].ref {
+			return items[i].ref
+		}
+		return items[i].mod.After(items[j].mod)
+	})
 	for _, old := range items[maxFiles:] {
 		_ = os.Remove(filepath.Join(s.mediaDir, old.name))
 	}
@@ -1037,6 +1120,14 @@ func (s *Server) storeAndPublish(in NewMessageInput) (PushMessage, pushWirePaylo
 }
 
 func (s *Server) dispatchPush(w http.ResponseWriter, r *http.Request, in NewMessageInput) {
+	if len(in.Images) > 0 {
+		in.Images = s.mirrorHTTPImages(r.Context(), in.Images)
+	}
+	if strings.HasPrefix(strings.TrimSpace(in.Avatar), "http://") {
+		if localAvatar, ok := s.mirrorHTTPImage(r.Context(), in.Avatar); ok {
+			in.Avatar = localAvatar
+		}
+	}
 	msg, payload, err := s.storeAndPublish(in)
 	if err != nil {
 		if errors.Is(err, ErrInvalidApprovalRequest) {
